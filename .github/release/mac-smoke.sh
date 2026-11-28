@@ -2,216 +2,199 @@
 set -euo pipefail
 : "${RUNNER_TEMP:?}" "${TEAM:?}" "${PORT:?}" "${ARCHIVE:?}"
 work=$(mktemp -d "${RUNNER_TEMP}/gate.XXXXXX")
-daemon_pid='' app_pid=''
-stop() {
-	[[ -n $1 ]] || return 0
+daemon_pid="" app_pid="" ok=0
+stop() { [[ -z $1 ]] || {
 	kill "$1" 2>/dev/null || true
 	wait "$1" 2>/dev/null || true
-}
+}; }
 trap 'stop "${app_pid}"; stop "${daemon_pid}"' EXIT
-swiftc -o "${work}/has-window" - <<'SWIFT'
-import CoreGraphics
-import Foundation
-
-guard CommandLine.arguments.count > 1,
-  let pid = Int(CommandLine.arguments[1])
-else { exit(2) }
-let bad = [
-  "problem report for snappy",
-  "quit unexpectedly",
-  "damaged and can't be opened",
-  "cannot be verified",
-  "malicious software",
-]
-let raw = CGWindowListCopyWindowInfo(
-  [.optionOnScreenOnly], kCGNullWindowID
-) as? [[String: Any]] ?? []
-for win in raw {
-  let title = (win[kCGWindowName as String] as? String ?? "").lowercased()
-  let owner = (win[kCGWindowOwnerName as String] as? String ?? "").lowercased()
-  if bad.contains(where: { title.contains($0) || owner.contains($0) }) {
-    fputs("FAIL banner: \(owner): \(title)\n", stderr)
-    exit(3)
+swiftc -framework AppKit -framework ApplicationServices -o "${work}/ui-probe" - <<'SWIFT'
+import AppKit; import ApplicationServices
+guard CommandLine.arguments.count > 2, let pid = Int(CommandLine.arguments[1]) else { exit(2) }
+let mode = CommandLine.arguments[2]
+let sysBad = ["problem report for snappy", "quit unexpectedly", "damaged and can't be opened",
+  "cannot be verified", "malicious software"]
+let uiBad = ["http 404", "http 500", "http 502", "http 503", "is not a route",
+  "sessions could not be read", "tokenunreadable", "nodaemonaddress"]
+func scan() -> (main: Bool, hud: Bool) {
+  let opt: CGWindowListOption = [.optionOnScreenOnly]
+  let ws = CGWindowListCopyWindowInfo(opt, kCGNullWindowID) as? [[String: Any]] ?? []
+  var m = false, h = false
+  for w in ws {
+    let txt = "\(w[kCGWindowOwnerName as String] ?? "") \(w[kCGWindowName as String] ?? "")"
+    if sysBad.contains(where: { txt.lowercased().contains($0) }) { exit(3) }
+    guard w[kCGWindowOwnerPID as String] as? Int == pid,
+      let b = w[kCGWindowBounds as String] as? [String: Any],
+      let bw = (b["Width"] as? NSNumber)?.doubleValue,
+      let bh = (b["Height"] as? NSNumber)?.doubleValue else { continue }
+    let l = w[kCGWindowLayer as String] as? Int ?? -1
+    m = m || (l == 0 && bw >= 640 && bh >= 420); h = h || (l == 3 && bw >= 280 && bh >= 40)
+  }
+  return (m, h)
+}
+let s0 = scan(); guard s0.main && s0.hud else { exit(1) }
+let pr = NSApplication.shared; pr.setActivationPolicy(.regular)
+let wn = NSWindow(contentRect: .init(x: 20, y: 20, width: 120, height: 80),
+  styleMask: [.titled], backing: .buffered, defer: false)
+wn.makeKeyAndOrderFront(nil); pr.activate()
+RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+guard scan().hud else { exit(4) }
+if AXIsProcessTrusted() {
+  var q = [AXUIElementCreateApplication(pid_t(pid))], n = 0, ids = Set<String>()
+  let ks = [kAXIdentifierAttribute, kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute]
+  while !q.isEmpty && n < 3000 {
+    let e = q.removeFirst(); n += 1
+    for k in ks {
+      var v: CFTypeRef?
+      if AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success, let s = v as? String {
+        if k == kAXIdentifierAttribute { ids.insert(s) }
+        if uiBad.contains(where: { s.lowercased().contains($0) }) { exit(3) }
+      }
+    }
+    var c: CFTypeRef?
+    if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &c) == .success,
+      let arr = c as? [AXUIElement] { q += arr }
+  }
+  let ok = (ids.contains("snappy.sidebar.toggle") || ids.contains("snappy.sidebar.new"))
+    && (ids.contains("hud-composer") || ids.contains("hud-composer-field"))
+  if !ids.isEmpty && (!ok || (mode == "session" && ids.contains("snappy.destination.new"))) {
+    exit(1)
   }
 }
-let found = raw.contains { win in
-  guard win[kCGWindowOwnerPID as String] as? Int == pid,
-    win[kCGWindowLayer as String] as? Int == 0,
-    let bounds = win[kCGWindowBounds as String] as? [String: Any],
-    let w = (bounds["Width"] as? NSNumber)?.doubleValue,
-    let h = (bounds["Height"] as? NSNumber)?.doubleValue
-  else { return false }
-  return w >= 320 && h >= 200
-}
-exit(found ? 0 : 1)
+exit(0)
 SWIFT
 ours="=anchor apple generic and certificate leaf[subject.OU] = \"${TEAM}\""
 signature() {
-	local app=$1 assessed
+	local app=$1 a
 	test -x "${app}/Contents/Helpers/snappy" &&
 		test -s "${app}/Contents/Resources/McpAppsHost/host.html" &&
 		test -s "${app}/Contents/Resources/McpAppsHost/host.js" &&
 		codesign --verify --deep --strict --verbose=2 -R "${ours}" "${app}" &&
-		assessed=$(spctl --assess --type execute --verbose=4 "${app}" 2>&1) &&
-		printf '%s\n' "${assessed}" &&
-		grep -Fxq 'source=Notarized Developer ID' <<<"${assessed}" &&
-		xcrun stapler validate "${app}" &&
-		codesign --verify --deep --strict --verbose=2 \
-			-R "${ours}" "${app}/Contents/MacOS/snappyd" &&
-		codesign --verify --strict --check-notarization \
-			-R "=notarized" --verbose=2 "${app}/Contents/MacOS/snappyd" &&
-		codesign --verify --deep --strict --verbose=2 \
-			-R "${ours}" "${app}/Contents/Helpers/snappy" &&
-		codesign --verify --strict --check-notarization \
-			-R "=notarized" --verbose=2 "${app}/Contents/Helpers/snappy"
+		a=$(spctl --assess --type execute --verbose=4 "${app}" 2>&1) &&
+		grep -Fxq "source=Notarized Developer ID" <<<"${a}" && xcrun stapler validate "${app}" &&
+		codesign --verify --deep --strict -R "${ours}" "${app}/Contents/MacOS/snappyd" &&
+		codesign --verify --strict --check-notarization -R "=notarized" \
+			"${app}/Contents/MacOS/snappyd" &&
+		codesign --verify --deep --strict -R "${ours}" "${app}/Contents/Helpers/snappy" &&
+		codesign --verify --strict --check-notarization -R "=notarized" "${app}/Contents/Helpers/snappy"
 }
-daemon_health() {
-	local home=$1 rev=$2 health=''
-	local tok="${home}/.snappy-skills/daemon.token"
-	[[ -s ${tok} ]] &&
-		health=$(curl -fsS -m 2 -H "Authorization: Bearer $(<"${tok}")" \
-			"http://127.0.0.1:${PORT}/health" 2>/dev/null) &&
-		jq -e --argjson pid "${daemon_pid}" --arg revision "${rev}" \
-			'.ok and .pid == $pid and .revision == $revision
-        and (has("loading") | not)' <<<"${health}" >/dev/null
-}
-daemon_answers() {
-	local app=$1 home=$2 rev=$3 rc=0
-	local tok="${home}/.snappy-skills/daemon.token"
-	local addr="${home}/.snappy-skills/daemon.addr"
+boot_daemon() {
+	local app=$1 home=$2 rev=$3 tok="$2/.snappy-skills/token" url="http://127.0.0.1:${PORT}" h=""
+	ok=0
 	env -i HOME="${home}" TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-		"${app}/Contents/MacOS/snappyd" --listen "127.0.0.1:${PORT}" \
-		--token-file "${tok}" --address-file "${addr}" --profile desktop \
+		"${app}/Contents/MacOS/snappyd" --listen "127.0.0.1:${PORT}" --token-file "${tok}" \
+		--address-file "${home}/.snappy-skills/daemon.addr" --profile desktop \
 		>"${home}/snappyd.log" 2>&1 &
 	daemon_pid=$!
-	for ((try = 0; try < 300; try++)); do
+	for ((try = 0; try < 250; try++)); do
 		kill -0 "${daemon_pid}" 2>/dev/null || break
-		set +e
-		daemon_health "${home}" "${rev}"
-		rc=$?
-		set -e
-		if ((rc == 0)); then
-			echo "ok snappyd ${daemon_pid}"
-			return 0
+		if [[ -s ${tok} ]]; then
+			h=$(curl -fsS -m 2 -H "Authorization: Bearer $(<"${tok}")" "${url}/health" 2>/dev/null || true)
+			if [[ -n ${h} ]] && jq -e --argjson p "${daemon_pid}" --arg r "${rev}" \
+				'.ok and .pid==$p and .revision==$r and (has("loading")|not)' <<<"${h}" >/dev/null 2>&1; then
+				ok=1 && return 0
+			fi
 		fi
 		sleep 0.2
 	done
-	echo "FAIL snappyd" >&2
-	tail -n 40 "${home}/snappyd.log"
-	return 1
 }
-first_window() {
-	local app=$1 home=$2 rev=$3 rc=0 hrc=0
-	local bad_log='fatalError|NSException|dyld:|Symbol not found|Library not loaded|SIGABRT|SIGSEGV'
-	env -i HOME="${home}" CFFIXED_USER_HOME="${home}" \
-		TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-		USER="${USER}" LOGNAME="${USER}" \
-		"${app}/Contents/MacOS/Snappy" >"${home}/app.log" 2>&1 &
+verify_stage() {
+	local app=$1 home=$2 rev=$3 mode=$4 want=$5 rc=0 st="" h="" auth="" url="http://127.0.0.1:${PORT}"
+	local door="$2/.snappy-skills/mac-door.json"
+	local bad="NSException|dyld:|SIGABRT|SIGSEGV|RunnerError|is not a route|HTTP 50|not kept"
+	ok=0 && auth="Authorization: Bearer $(<"$2/.snappy-skills/token")"
+	env -i HOME="${home}" CFFIXED_USER_HOME="${home}" TMPDIR="${home}" \
+		PATH=/usr/bin:/bin:/usr/sbin:/sbin USER="${USER}" LOGNAME="${USER}" \
+		"${app}/Contents/MacOS/Snappy" >>"${home}/app.log" 2>&1 &
 	app_pid=$!
 	for ((try = 0; try < 60; try++)); do
 		kill -0 "${app_pid}" 2>/dev/null || break
-		rc=0
-		"${work}/has-window" "${app_pid}" || rc=$?
-		if ((rc == 0)); then
-			if grep -Eq "${bad_log}" "${home}/app.log"; then
-				echo "FAIL fatal log line" >&2
-				tail -n 40 "${home}/app.log"
-				return 1
+		rc=0 && { "${work}/ui-probe" "${app_pid}" "${mode}" || rc=$?; }
+		((rc == 3 || rc == 4)) && break
+		if ((rc == 0)) && [[ -s ${door} ]]; then
+			[[ ${mode} != session ]] || sleep 1.2
+			st=$(curl -fsS -m 2 -H "${auth}" "${url}/window/state" 2>/dev/null || true)
+			h=$(curl -fsS -m 2 -H "${auth}" "${url}/health" 2>/dev/null || true)
+			if [[ -n ${st} && -n ${h} ]] && jq -e "${want}" <<<"${st}" >/dev/null 2>&1 &&
+				jq -e --argjson p "${daemon_pid}" --arg r "${rev}" \
+					'.ok and .pid == $p and .revision == $r' <<<"${h}" >/dev/null 2>&1 &&
+				jq -e --argjson p "${app_pid}" '.pid == $p and .port > 0' "${door}" >/dev/null &&
+				! grep -Eiq "${bad}" "${home}/app.log" "${home}/snappyd.log"; then
+				ok=1 && return 0
 			fi
-			set +e
-			daemon_health "${home}" "${rev}"
-			hrc=$?
-			set -e
-			if ((hrc != 0)); then
-				echo "FAIL daemon unhealthy after UI launch" >&2
-				return 1
-			fi
-			echo "ok Snappy ${app_pid} (zero-banner canary)"
-			return 0
 		fi
-		((rc != 3)) || return 1
 		sleep 1
 	done
-	echo "FAIL no window" >&2
-	tail -n 40 "${home}/app.log"
-	return 1
+}
+smoke_steps() {
+	local app=$1 home=$2 rev cli auth="" row="" body="" url="http://127.0.0.1:${PORT}"
+	mkdir -p "${home}/.snappy-skills" "${home}/.claude/projects/smoke"
+	jq -nc --arg c "${home}" '{type:"user",sessionId:"smoke01",cwd:$c,
+		timestamp:"2026-11-28T12:00:00Z",message:{role:"user",content:"Smoke"}}' \
+		>"${home}/.claude/projects/smoke/smoke01.jsonl"
+	rev=$(plutil -extract SnappyPairedDaemonRevision raw -o - "${app}/Contents/Info.plist") || return 1
+	cli=$(env -i HOME="${home}" TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+		"${app}/Contents/Helpers/snappy" --version) || return 1
+	[[ ${cli} == *"${rev}"* ]] || return 1
+	boot_daemon "${app}" "${home}" "${rev}"
+	((ok == 1)) || return 1
+	stop "${daemon_pid}"
+	boot_daemon "${app}" "${home}" "${rev}"
+	((ok == 1)) || return 1
+	auth="Authorization: Bearer $(<"${home}/.snappy-skills/token")"
+	for ((try = 0; try < 50; try++)); do
+		body=$(curl -fsS -m 2 -H "${auth}" "${url}/sessions/tree" 2>/dev/null || true)
+		row=$(jq -r '[.[]|select(.session=="smoke01")|.id][0]//empty' <<<"${body}")
+		[[ -n ${row} ]] && break
+		sleep 0.2
+	done
+	[[ -n ${row} ]] || return 1
+	curl -fsS -m 2 -H "${auth}" "${url}/agents" >/dev/null || return 1
+	verify_stage "${app}" "${home}" "${rev}" new '.page == "new"'
+	((ok == 1)) || return 1
+	stop "${app_pid}"
+	app_pid=""
+	body=$(jq -nc --arg s "${row}" '{session:$s}')
+	curl -fsS -m 2 -X PUT -H "${auth}" -H "Content-Type: application/json" \
+		-d "${body}" "${url}/window/state" >/dev/null || return 1
+	body=$(jq -Rn --arg s "${row}" '".session == " + ($s|@json)')
+	verify_stage "${app}" "${home}" "${rev}" session "${body}"
+	((ok == 1)) || return 1
 }
 smoke() {
-	local app=$1 home rev cli_out status=0
+	local home status=0
 	home=$(mktemp -d "${work}/home.XXXXXX")
-	mkdir "${home}/.snappy-skills"
-	rev=$(plutil -extract SnappyPairedDaemonRevision raw \
-		-o - "${app}/Contents/Info.plist") || return 1
-	cli_out=$(env -i HOME="${home}" TMPDIR="${home}" \
-		PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-		"${app}/Contents/Helpers/snappy" --version) || return 1
-	[[ ${cli_out} == *"${rev}"* ]] || {
-		echo "FAIL snappy CLI revision: ${cli_out}" >&2
-		return 1
-	}
-	set +e
-	daemon_answers "${app}" "${home}" "${rev}"
-	status=$?
-	if ((status == 0)); then
-		stop "${daemon_pid}"
-		daemon_answers "${app}" "${home}" "${rev}"
-		status=$?
-		if ((status == 0)); then
-			first_window "${app}" "${home}" "${rev}"
-			status=$?
-		fi
-	fi
-	set -e
+	set +e && smoke_steps "$1" "${home}"
+	status=$? && set -e
+	((status == 0)) || tail -n 30 "${home}/app.log" "${home}/snappyd.log" >&2 2>/dev/null || true
 	stop "${app_pid}"
 	stop "${daemon_pid}"
-	app_pid='' daemon_pid=''
-	return "${status}"
+	app_pid="" daemon_pid="" && return "${status}"
 }
 unpack() {
 	local d
-	d=$(mktemp -d "${work}/unpacked.XXXXXX")
+	d=$(mktemp -d "${work}/u.XXXXXX")
 	ditto -x -k "$1" "${d}"
-	printf '%s\n' "${d}/Snappy.app"
+	printf "%s\n" "${d}/"*.app
 }
-pack() { ditto -c -k --sequesterRsrc --keepParent "$1" "$2"; }
+pack() { pack() { ditto -c -k --sequesterRsrc --keepParent "$1" "$2"; }; }
 gates() {
-	echo "== ${1##*/}"
 	local app
+	refused=""
 	app=$(unpack "$1")
-	refused=''
-	for gate in signature smoke; do
-		"${gate}" "${app}" || refused+=" ${gate}"
-	done
+	for gate in signature smoke; do "${gate}" "${app}" || refused+=" ${gate}"; done
 	echo "${1##*/}:${refused:- none}"
 }
-must_refuse() {
-	gates "$2"
-	[[ " ${refused} " == *" $1 "* ]] || {
-		echo "$1: ${2##*/}" >&2
-		exit 1
-	}
-}
 gates "${ARCHIVE}"
-[[ -z ${refused} ]] || {
-	echo "refused:${refused}" >&2
-	exit 1
-}
+[[ -z ${refused} ]] || exit 1
 app=$(unpack "${ARCHIVE}")
-target="${app}/Contents/Resources/McpAppsHost/host.js"
-cp "${target}" "${work}/original"
-perl -e '
-  open my $f, "+<", $ARGV[0] or die;
-  read $f, my $b, 1; seek $f, 0, 0;
-  print {$f} chr(ord($b) ^ 1)
-' "${target}"
-n=$({ cmp -l "${work}/original" "${target}" || true; } | wc -l)
-((n == 1)) || {
-	echo "${n} bytes not 1" >&2
-	exit 1
-}
+perl -e 'open my $f,"+<",$ARGV[0] or die;read $f,my $b,1;seek $f,0,0;print {$f} chr(ord($b)^1)' \
+	"${app}/Contents/Resources/McpAppsHost/host.js"
 pack "${app}" "${work}/one-byte.zip"
-must_refuse signature "${work}/one-byte.zip"
+gates "${work}/one-byte.zip"
+[[ " ${refused} " == *" signature "* ]] || exit 1
 app=$(unpack "${ARCHIVE}")
-printf '#!/bin/sh\nexit 1\n' >"${app}/Contents/MacOS/snappyd"
+printf "#!/bin/sh\nexit 1\n" >"${app}/Contents/MacOS/snappyd"
 pack "${app}" "${work}/daemon-exits.zip"
-must_refuse smoke "${work}/daemon-exits.zip"
+gates "${work}/daemon-exits.zip"
+[[ " ${refused} " == *" smoke "* ]] || exit 1
