@@ -22,7 +22,10 @@ queue_rules:
       - -label=hold
     merge_conditions:
       - and: *required-checks
-    merge_method: fast-forward
+    merge_method: squash
+    commit_message_format:
+      title: pr-title
+      body: pr-body
     update_method: merge
     checks_timeout: 45 m
     batch_size:
