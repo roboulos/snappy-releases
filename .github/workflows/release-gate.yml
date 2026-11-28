@@ -2,21 +2,16 @@ name: release-gate
 # Check a pre-release on Mac before it becomes latest.
 # Verify signature, notarization, and daemon launch.
 on:
-  release:
-    types: [published]
+  release: { types: [published] }
   workflow_dispatch:
     inputs:
-      tag:
-        description: Pre-release to check (empty checks the latest)
-        required: false
-        type: string
+      tag: { description: Pre-release to check, required: false, type: string }
       promote: { description: Promote explicit tag after the Mac check, type: boolean }
   pull_request:
 concurrency:
   group: >-
-    release-gate-${{ github.event.pull_request.number
-    || github.event.release.tag_name || inputs.tag
-    || github.ref }}
+    release-gate-${{ github.event.pull_request.number || github.event.release.tag_name
+    || inputs.tag || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
@@ -35,9 +30,29 @@ jobs:
       digests: ${{ steps.assets.outputs.digests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
+        with: { ref: "${{ github.workflow_sha }}", persist-credentials: false }
+      - name: Enforce SNAPPY-CONSTITUTION.toml
+        run: |
+          python3 -I - <<'PY'
+          import subprocess as sp, sys, tomllib
+          from pathlib import Path
+          cfg = tomllib.loads(Path("SNAPPY-CONSTITUTION.toml").read_text())
+          topo, sz = cfg["topology"], cfg["sizes"]
+          raw = sp.check_output(["git", "ls-files", "-z"], text=True)
+          files = [f for f in raw.split("\0") if f]
+          wfs = [f for f in files if f.startswith(".github/workflows/") and f.endswith(".yml")]
+          bad = [] if len(wfs) <= topo["snappy_releases_max_workflows"] else [f"wfs={len(wfs)}"]
+          for f in files:
+              if f == "SNAPPY-CONSTITUTION.toml":
+                  continue
+              ls = Path(f).read_text().splitlines()
+              is_yml = f.endswith((".yml", ".yaml"))
+              cap = sz["max_workflow_yaml_lines"] if is_yml else sz["max_code_file_lines"]
+              if len(ls) > cap or max((len(x) for x in ls), default=0) > sz["max_line_columns"]:
+                  bad.append(f"{f}:{len(ls)}L")
+          if bad:
+              sys.exit("constitution violation: " + ", ".join(bad))
+          PY
       - name: Download and verify release attestation
         id: assets
         env:
@@ -103,30 +118,26 @@ jobs:
         run: |
           set -euo pipefail
           tag="${TAG}"
-          re='^v[0-9]+\.[0-9]+\.[0-9]+$'
-          [[ ${tag} =~ ${re} ]] || { echo "Invalid Mac gate tag" >&2; exit 1; }
+          [[ ${tag} =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid Mac gate tag" >&2; exit 1; }
           version="${tag#v}"
           work="${RUNNER_TEMP}/promote"
-          mkdir -p "${work}"
+          mkdir -p "${work}" && cd "${work}"
           name="Snappy-${version}.zip"
-          gh release download "${tag}" -R "${REPO}" \
-            -p "${name}" -p "${name}.sha256" -p appcast.xml -D "${work}"
-          cd "${work}"
+          gh release download "${tag}" -R "${REPO}" -p "${name}" -p "${name}.sha256" -p appcast.xml
           sha256sum -c "${name}.sha256"
-          export VERSION="${version}"
-          uv run --quiet --no-project --with 'cryptography==50.0.2' python -I - <<'PY'
+          VERSION="${version}" uv run --quiet --no-project --with 'cryptography==50.0.2' \
+            python -I - <<'PY'
           import base64, os, xml.etree.ElementTree as ET
           from pathlib import Path
           from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
           NS = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
           key, ver = os.environ["ED25519_VERIFY_PUB"], os.environ["VERSION"]
           items = ET.parse("appcast.xml").findall("channel/item")
           match = [i for i in items if i.findtext(f"{NS}shortVersionString") == ver]
           assert len(match) == 1
           sig = base64.b64decode(match[0].find("enclosure").get(f"{NS}edSignature", ""))
-          pub = Ed25519PublicKey.from_public_bytes(base64.b64decode(key))
-          pub.verify(sig, Path(f"Snappy-{ver}.zip").read_bytes())
+          Ed25519PublicKey.from_public_bytes(base64.b64decode(key)).verify(
+              sig, Path(f"Snappy-{ver}.zip").read_bytes())
           print(f"Ed25519 verified for {ver}")
           PY
           prev=$(gh release view -R "${REPO}" --json tagName --jq .tagName 2>/dev/null || echo "")
@@ -154,13 +165,11 @@ jobs:
           live=$(gh api "repos/${REPO}/releases/tags/${TAG}" | jq -er --arg tag "${TAG}" '
             select(.tag_name == $tag and .prerelease and (.draft | not) and .immutable)
             | [.assets[] | "\(.name)=\(.digest)"] | sort | join(" ")')
-          [[ -n ${VERIFIED_DIGESTS} && ${live} == "${VERIFIED_DIGESTS}" ]] ||
-            { echo "Mac gate digest set does not match release" >&2; exit 1; }
+          [[ -n ${VERIFIED_DIGESTS} && ${live} == "${VERIFIED_DIGESTS}" ]] \
+            || { echo "mismatch" >&2; exit 1; }
           gh release edit "${TAG}" -R "${REPO}" --prerelease=false --latest
       - name: Post-promote health check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.verify.outputs.tag }}
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ steps.verify.outputs.tag }}" }
         run: |
           set -euo pipefail
           [[ -n ${TAG} ]] || exit 0
@@ -177,9 +186,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release edit "${TAG}" -R "${REPO}" --prerelease --latest=false
-          if [[ -n ${PREV} ]]; then
-            gh release edit "${PREV}" -R "${REPO}" --prerelease=false --latest
-          fi
+          [[ -z ${PREV} ]] || gh release edit "${PREV}" -R "${REPO}" --prerelease=false --latest
       - name: Alert on failed promotion
         if: failure()
         env:
