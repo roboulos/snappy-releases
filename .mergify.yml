@@ -21,7 +21,7 @@ queue_rules:
           - -check-pending=release-gate
       - -label=hold
     merge_conditions: *queue-and-merge
-    merge_method: fast-forward
+    merge_method: squash
     commit_message_format:
       title: pr-title
       body: pr-body
