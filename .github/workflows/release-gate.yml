@@ -20,6 +20,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
+  attestations: read # Verify GitHub release and SLSA provenance attestations.
 env:
   REPO: ${{ github.repository }}
   DIGESTS_QUERY: '[.assets[] | "\(.name)=\(.digest)"] | sort | join(" ")'
@@ -37,7 +38,7 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
-      - name: Download the uploaded archive
+      - name: Download and verify release attestation
         id: assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,24 +46,30 @@ jobs:
         run: |
           set -euo pipefail
           tag="${ASKED}"
-          if [[ -z ${tag} ]]; then
-            tag=$(gh release view -R "${REPO}" --json tagName --jq .tagName)
-          fi
+          [[ -n ${tag} ]] || tag=$(gh release view -R "${REPO}" --json tagName --jq .tagName)
           re='^v[0-9]+\.[0-9]+\.[0-9]+$'
           [[ ${tag} =~ ${re} ]] || { echo "vMAJOR.MINOR.PATCH" >&2; exit 1; }
           name="Snappy-${tag#v}.zip"
+          archive="${RUNNER_TEMP}/uploaded/${name}"
           gh release download "${tag}" -R "${REPO}" -p "${name}" -D "${RUNNER_TEMP}/uploaded"
           digests=$(gh api "repos/${REPO}/releases/tags/${tag}" --jq "${DIGESTS_QUERY}")
           re='^[-.A-Za-z0-9_]+=sha256:[a-f0-9]{64}( [-.A-Za-z0-9_]+=sha256:[a-f0-9]{64})*$'
           [[ ${digests} =~ ${re} ]] || { echo "Missing or invalid asset digest" >&2; exit 1; }
-          sum=$(shasum -a 256 "${RUNNER_TEMP}/uploaded/${name}" | cut -d' ' -f1)
+          sum=$(shasum -a 256 "${archive}" | cut -d' ' -f1)
           for asset in "${name}" Snappy.zip; do
-            want="${asset}=sha256:${sum}"
-            [[ " ${digests} " == *" ${want} "* ]] || { echo "${asset}" >&2; exit 1; }
+            [[ " ${digests} " == *" ${asset}=sha256:${sum} "* ]] || { echo "${asset}" >&2; exit 1; }
           done
+          gh release verify "${tag}" -R "${REPO}"
+          gh release verify-asset "${tag}" "${archive}" -R "${REPO}"
+          slsa="repos/${REPO}/attestations/sha256:${sum}"
+          slsa+="?predicate_type=https://slsa.dev/provenance/v1"
+          if gh api "${slsa}" >/dev/null 2>&1; then
+            gh attestation verify "${archive}" -R "${REPO}" \
+              --signer-workflow "${REPO}/.github/workflows/release-gate.yml"
+          fi
           printf 'tag=%s\ndigests=%s\n' "${tag}" "${digests}" >> "${GITHUB_OUTPUT}"
-          printf 'ARCHIVE=%s\n' "${RUNNER_TEMP}/uploaded/${name}" >> "${GITHUB_ENV}"
-      - name: Signature and live smoke
+          printf 'ARCHIVE=%s\n' "${archive}" >> "${GITHUB_ENV}"
+      - name: Signature and zero-banner Mac canary
         env: { TEAM: 7GZM62ZFML, PORT: "39117" }
         run: bash .github/release/mac-smoke.sh
   promote:
@@ -79,6 +86,8 @@ jobs:
       contents: write # Update GitHub release latest/prerelease state.
       actions: write # Dispatch post-promotion release-check workflow.
       issues: write # Report promotion failure to the owner.
+      id-token: write # Sign SLSA build provenance attestation via OIDC.
+      attestations: write # Store SLSA provenance attestation on this public repo.
     steps:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
@@ -100,64 +109,48 @@ jobs:
           work="${RUNNER_TEMP}/promote"
           mkdir -p "${work}"
           name="Snappy-${version}.zip"
-          gh release download "${tag}" \
-            -R "${REPO}" -p "${name}" \
-            -p "${name}.sha256" \
-            -p appcast.xml -D "${work}"
+          gh release download "${tag}" -R "${REPO}" \
+            -p "${name}" -p "${name}.sha256" -p appcast.xml -D "${work}"
           cd "${work}"
           sha256sum -c "${name}.sha256"
           export VERSION="${version}"
-          uv run --quiet --no-project \
-            --with 'cryptography==50.0.2' \
-            python -I - <<'PY'
-          import base64, os
-          import xml.etree.ElementTree as ET
+          uv run --quiet --no-project --with 'cryptography==50.0.2' python -I - <<'PY'
+          import base64, os, xml.etree.ElementTree as ET
           from pathlib import Path
-          from cryptography.hazmat.primitives\
-          .asymmetric.ed25519 import Ed25519PublicKey
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-          NS = "{http://www.andymatuschak.org"\
-          "/xml-namespaces/sparkle}"
-          key = os.environ["ED25519_VERIFY_PUB"]
-          ver = os.environ["VERSION"]
-          items = ET.parse("appcast.xml").findall(
-              "channel/item")
-          match = [i for i in items if i.findtext(
-              f"{NS}shortVersionString") == ver]
+          NS = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+          key, ver = os.environ["ED25519_VERIFY_PUB"], os.environ["VERSION"]
+          items = ET.parse("appcast.xml").findall("channel/item")
+          match = [i for i in items if i.findtext(f"{NS}shortVersionString") == ver]
           assert len(match) == 1
-          enc = match[0].find("enclosure")
-          sig = base64.b64decode(
-              enc.get(f"{NS}edSignature", ""))
-          archive = Path(
-              f"Snappy-{ver}.zip").read_bytes()
-          Ed25519PublicKey.from_public_bytes(
-              base64.b64decode(key)
-          ).verify(sig, archive)
+          sig = base64.b64decode(match[0].find("enclosure").get(f"{NS}edSignature", ""))
+          pub = Ed25519PublicKey.from_public_bytes(base64.b64decode(key))
+          pub.verify(sig, Path(f"Snappy-{ver}.zip").read_bytes())
           print(f"Ed25519 verified for {ver}")
           PY
-          prev=$(gh release view -R "${REPO}" \
-            --json tagName --jq .tagName \
-            2>/dev/null || echo "")
+          prev=$(gh release view -R "${REPO}" --json tagName --jq .tagName 2>/dev/null || echo "")
           if [[ -n ${prev} ]]; then
-            newest=$(printf '%s\n' \
-              "${prev}" "${tag}" \
-              | sort -V | tail -n 1)
-            [[ ${newest} == "${tag}" ]] || {
-              echo "${tag} < ${prev}" >&2
-              exit 1
-            }
+            newest=$(printf '%s\n' "${prev}" "${tag}" | sort -V | tail -n 1)
+            [[ ${newest} == "${tag}" ]] || { echo "${tag} < ${prev}" >&2; exit 1; }
           fi
-          printf 'tag=%s\nprev=%s\n' \
-            "${tag}" "${prev}" \
+          printf 'tag=%s\nprev=%s\nversion=%s\n' "${tag}" "${prev}" "${version}" \
             >> "${GITHUB_OUTPUT}"
-      - name: Promote to latest
+      - name: Attest SLSA provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/promote/Snappy-${{ steps.verify.outputs.version }}.zip
+      - name: Verify attestation and promote to latest
         id: promote
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.verify.outputs.tag }}
+          VERSION: ${{ steps.verify.outputs.version }}
           VERIFIED_DIGESTS: ${{ needs.release-gate.outputs.digests }}
         run: |
           set -euo pipefail
+          gh attestation verify "${RUNNER_TEMP}/promote/Snappy-${VERSION}.zip" -R "${REPO}" \
+            --signer-workflow "${REPO}/.github/workflows/release-gate.yml"
           live=$(gh api "repos/${REPO}/releases/tags/${TAG}" | jq -er --arg tag "${TAG}" '
             select(.tag_name == $tag and .prerelease and (.draft | not) and .immutable)
             | [.assets[] | "\(.name)=\(.digest)"] | sort | join(" ")')
@@ -171,13 +164,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n ${TAG} ]] || exit 0
-          url="https://github.com/${REPO}"
-          url+="/releases/latest/download/Snappy.zip"
-          code=$(curl -sS -L --retry 3 \
-            -o /dev/null -w '%{http_code}' "${url}")
+          url="https://github.com/${REPO}/releases/latest/download/Snappy.zip"
+          code=$(curl -sS -L --retry 3 -o /dev/null -w '%{http_code}' "${url}")
           [[ ${code} == 200 ]] || { echo "download: HTTP ${code}" >&2; exit 1; }
-          gh workflow run release-check.yml \
-            -R "${REPO}" --ref main
+          gh workflow run release-check.yml -R "${REPO}" --ref main
       - name: Roll back only after a successful promotion
         if: failure() && steps.promote.outcome == 'success'
         env:

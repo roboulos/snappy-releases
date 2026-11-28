@@ -17,6 +17,7 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+  attestations: read # Verify GitHub release and SLSA provenance attestations.
 jobs:
   release-check:
     name: release-check
@@ -34,7 +35,7 @@ jobs:
           version: 0.13.9
           checksum: a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5
           enable-cache: false
-      - name: Latest release assets and digests
+      - name: Latest release assets, digests, and attestations
         run: |
           set -euo pipefail
           work="${RUNNER_TEMP}/release"
@@ -52,6 +53,13 @@ jobs:
             grep -Fxq "${name} ${want}" <<< "${digests}" \
               || { echo "${name}: not ${want}" >&2; exit 1; }
           done
+          gh release verify "${tag}" -R "${REPO}"
+          gh release verify-asset "${tag}" "Snappy-${version}.zip" -R "${REPO}"
+          slsa="repos/${REPO}/attestations/${want}?predicate_type=https://slsa.dev/provenance/v1"
+          if gh api "${slsa}" >/dev/null 2>&1; then
+            gh attestation verify "Snappy-${version}.zip" -R "${REPO}" \
+              --signer-workflow "${REPO}/.github/workflows/release-gate.yml"
+          fi
           curl -fsSL --retry 3 "${FEED_URL}" | cmp - appcast.xml
       - name: Public download link ends at the latest Snappy.zip
         run: |
@@ -119,6 +127,14 @@ jobs:
           cs = "Snappy.app/Contents"
           check(f"{cs}/_CodeSignature/CodeResources" in names, "the app carries its code signature")
           check(f"{cs}/CodeResources" in names, "the app carries a stapled notarization ticket")
+          for rel in (
+              "MacOS/Snappy",
+              "MacOS/snappyd",
+              "Helpers/snappy",
+              "Resources/McpAppsHost/host.html",
+              "Resources/McpAppsHost/host.js",
+          ):
+              check(f"{cs}/{rel}" in names, f"bundle includes Contents/{rel}")
 
           for other in items:
               link = other.find("enclosure").get("url")
@@ -145,11 +161,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SERVER: ${{ github.server_url }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
+          run_url="${SERVER}/${REPO}/actions/runs/${RUN_ID}"
           title="release-check failed: what Snappy releases serve needs a person"
-          body="@${OWNER} release-check failed. Run: ${RUN_URL}"
+          body="@${OWNER} release-check failed. Run: ${run_url}"
           number=$(gh issue list -R "${REPO}" --state open --limit 200 --json number,title \
             | jq -r --arg title "${title}" '[.[] | select(.title == $title) | .number][0] // empty')
           if [[ -n ${number} ]]; then

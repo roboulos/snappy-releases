@@ -41,15 +41,19 @@ documentation only.
    uploads `v<version>` with `--prerelease`.
 3. **Mac check and promotion
    (`roboulos/snappy-releases`):**
-   `release-gate.yml` runs on `macos-26`, checks
-   Developer ID and notarization on `Snappy.app`
-   and `snappyd`, and proves two planted faulty
-   archives fail. It starts `snappyd` twice
-   checking `/health` matches
-   `SnappyPairedDaemonRevision`, checks
-   `Snappy.app` opens a window, and promotes
-   `v<version>` to `latest`.
+   `release-gate.yml` runs on `macos-26` and checks
+   release attestations with `gh release verify`
+   and `gh attestation verify`. It checks Developer
+   ID and notarization on `Snappy.app`, `snappyd`,
+   and `Contents/Helpers/snappy`, plus `McpAppsHost`
+   integrity, and proves two faulty archives fail.
+   It starts `snappyd` twice, checks `/health` and
+   `snappy --version` match
+   `SnappyPairedDaemonRevision`, runs a zero-banner
+   Mac window canary, attests SLSA provenance, and
+   promotes `v<version>` to `latest`.
    `release-check.yml` checks SHA-256 digests,
+   release and SLSA attestations, bundle layout,
    `https://snappy.ai/download` redirects, and
    Sparkle 2 EdDSA signatures daily and on every
    PR. Across Snappy repositories, CI jobs

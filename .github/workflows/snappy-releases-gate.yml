@@ -81,20 +81,28 @@ jobs:
           allowed+='|[.]githooks/pre-commit|[.]github/dependabot[.]yml'
           allowed+='|[.]github/release/mac-smoke[.]sh|[.]github/workflows/[a-z-]+[.]yml)$'
           if extra=$(git ls-files | grep -Ev "${allowed}"); then
-            printf 'not a release file:\n%s\n' "${extra}" >&2
-            status=1
+            printf 'not a release file:\n%s\n' "${extra}" >&2; status=1
           fi
+          wf_count=$(git ls-files '.github/workflows/*.yml' | wc -l)
+          ((wf_count <= 6)) || { echo "workflows: ${wf_count} (max 6)" >&2; status=1; }
           while IFS= read -r -d '' f; do
             lines=$(wc -l < "${f}")
-            max=300; [[ ${f} != *.yml ]] || max=200
+            max=300; [[ ${f} != *.yml && ${f} != *.yaml ]] || max=200
             ((lines <= max)) || { echo "${f}: ${lines} lines (max ${max})" >&2; status=1; }
+            long=$(awk 'length > 100 {printf "%s:%d (%d cols)\n", FILENAME, FNR, length}' "${f}")
+            [[ -z ${long} ]] || { printf '%s\n' "${long}" >&2; status=1; }
           done < <(git ls-files -z)
+          if bad=$(grep -nE '^[[:space:]]*-?[[:space:]]*uses:' .github/workflows/*.yml \
+            | grep -Ev '@[0-9a-f]{40}([[:space:]]|$)'); then
+            printf 'unpinned action:\n%s\n' "${bad}" >&2; status=1
+          fi
           suppress='#[[:space:]]*shellcheck[[:space:]]+[a-z]+='
-          suppress+='|gitleaks:allow|zizmor:[[:space:]]*ignore'
+          suppress+='|gitleaks:allow|zizmor:[[:space:]]*ignore|#!?\[allow\('
+          suppress+='|swiftlint:disable|eslint-disable|#[[:space:]]*noqa'
+          suppress+='|\b(TODO|FIXME|HACK|XXX)\b'
           if hits=$(git grep -n -I -E "${suppress}" -- . \
             ':!.github/workflows/snappy-releases-gate.yml'); then
-            printf 'suppression comment:\n%s\n' "${hits}" >&2
-            status=1
+            printf 'forbidden token:\n%s\n' "${hits}" >&2; status=1
           fi
           pins=(
             "rhysd/actionlint|# v${ACTIONLINT}"
@@ -148,7 +156,9 @@ jobs:
       - name: The commit hook's hand-roll check passes this tree
         run: uv tool run --from pre-commit==4.7.0 pre-commit run handroll-tree --all-files
       - name: actionlint (workflows)
-        run: '"${RUNNER_TEMP}/tools/actionlint" -color -shellcheck "${RUNNER_TEMP}/tools/shellcheck"'
+        run: |
+          "${RUNNER_TEMP}/tools/actionlint" -color \
+            -shellcheck "${RUNNER_TEMP}/tools/shellcheck"
       - name: zizmor (snappy-swift G-40 threshold)
         run: |
           "${RUNNER_TEMP}/tools/zizmor" --offline --no-progress --no-config \

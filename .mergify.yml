@@ -28,7 +28,9 @@ queue_rules:
     update_method: merge
     checks_timeout: 45 m
     batch_size: 4
-    max_checks_retries: 0
+    batch_max_wait_time: 30 seconds
+    # Mergify's retry rule: retry a transient red queue check once before dequeueing.
+    max_checks_retries: 1
 
 priority_rules:
   - name: fix-main
@@ -36,20 +38,22 @@ priority_rules:
       - label=fix-main
     priority: 5000
     allow_checks_interruption: true
-  - name: now
-    conditions:
-      - label=now
-    priority: high
-    allow_checks_interruption: true
   - name: self-heal
     conditions:
       - label=self-heal
-    priority: high
+    priority: 4500
+    allow_checks_interruption: true
+  - name: now
+    conditions:
+      - label=now
+    priority: 4000
+    allow_checks_interruption: true
   - name: dependencies last
     conditions:
       - author=dependabot[bot]
     priority: low
 
+# Non-major Dependabot bumps auto-queue here once all four checks are green.
 pull_request_rules:
   - name: queue a ready pull request whose gate is green
     conditions: *queue-and-merge
@@ -113,6 +117,7 @@ scopes:
       release-gate:
         include:
           - .github/workflows/release-gate.yml
+          - .github/release/**
       release-promote:
         include:
           - .github/workflows/release-promote.yml
@@ -125,6 +130,7 @@ scopes:
           - "**/*"
         exclude:
           - .github/workflows/**
+          - .github/release/**
           - .githooks/**
           - .pre-commit-config.yaml
           - .shellcheckrc
@@ -135,6 +141,7 @@ scopes:
     include:
       - .mergify.yml
       - .github/workflows/**
+      - .github/release/**
       - .githooks/**
       - .pre-commit-config.yaml
       - .shellcheckrc

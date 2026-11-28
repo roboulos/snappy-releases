@@ -109,15 +109,21 @@ jobs:
           CLAIM = re.compile(r"no[- ]published", re.IGNORECASE)
           PUBLISHED = {
               "model catalog (models.dev)": r"models\.dev|model[-_ ]?(catalog|pric)",
-              "HTTP (hyper, swift-nio)": r"(?<![a-z])http(?![a-z]|s?://)|swift-nio|(?<![a-z])hyper(?![a-z])",
+              "HTTP (hyper, swift-nio)": (
+                  r"(?<![a-z])http(?![a-z]|s?://)|swift-nio|(?<![a-z])hyper(?![a-z])"
+              ),
               "MIME (mimetext, nodemailer)": r"(?<![a-z])mime(?![a-z])|mimetext|nodemailer",
               "MCP Apps (ext-apps)": r"mcp[-_ ]?apps|ext-apps|ui://",
               "MCP (rmcp, sdk)": r"(?<![a-z])(r|web)?mcp(?![a-z]|[-_ ]?apps)|modelcontextprotocol",
-              "ACP (agent-client-protocol)": r"(?<![a-z])acp(?![a-z])|agent[-_ ]client[-_ ]protocol",
+              "ACP (agent-client-protocol)": (
+                  r"(?<![a-z])acp(?![a-z])|agent[-_ ]client[-_ ]protocol"
+              ),
           }
 
           def git(*args: str) -> str:
-              return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+              return subprocess.run(
+                  ["git", *args], check=True, capture_output=True, text=True
+              ).stdout
 
           def tree() -> list[str]:
               found = []
@@ -133,7 +139,9 @@ jobs:
                   for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
                       hits = ["skip-marker"] if MARKER in line else []
                       if not third:
-                          hits += [r for r, p, ok in rules if not (is_test and ok) and p.search(line)]
+                          hits += [
+                              r for r, p, ok in rules if not (is_test and ok) and p.search(line)
+                          ]
                       found += [f"{name}:{number}\t{r}\t{line.strip()[:120]}" for r in hits]
               return found
 
@@ -153,9 +161,12 @@ jobs:
                   verdict = str(entry.get("verdict", ""))
                   if not CLAIM.search(verdict):
                       continue
-                  about = " ".join(str(entry.get(k, "")) for k in ("file", "finding", "verdict")).lower()
-                  found += [f"{ANSWERS}\tpublished-exists: {what}\t{entry.get('file')}\t{verdict[:80]}"
-                            for what, pat in PUBLISHED.items() if re.search(pat, about)]
+                  keys = ("file", "finding", "verdict")
+                  about = " ".join(str(entry.get(k, "")) for k in keys).lower()
+                  found += [
+                      f"{ANSWERS}\tpublished-exists: {what}\t{entry.get('file')}\t{verdict[:80]}"
+                      for what, pat in PUBLISHED.items() if re.search(pat, about)
+                  ]
               return found
 
           findings = tree() + answers(os.environ.get("BASE", ""))
