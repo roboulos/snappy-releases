@@ -79,7 +79,7 @@ jobs:
           status=0
           allowed='^(README[.]md|[.]mergify[.]yml|[.]pre-commit-config[.]yaml|[.]shellcheckrc'
           allowed+='|[.]githooks/pre-commit|[.]github/dependabot[.]yml'
-          allowed+='|[.]github/workflows/[a-z-]+[.]yml)$'
+          allowed+='|[.]github/release/mac-smoke[.]sh|[.]github/workflows/[a-z-]+[.]yml)$'
           if extra=$(git ls-files | grep -Ev "${allowed}"); then
             printf 'not a release file:\n%s\n' "${extra}" >&2
             status=1

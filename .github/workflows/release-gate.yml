@@ -3,13 +3,14 @@ name: release-gate
 # Verify signature, notarization, and daemon launch.
 on:
   release:
-    types: [prereleased]
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
         description: Pre-release to check (empty checks the latest)
         required: false
         type: string
+      promote: { description: Promote explicit tag after the Mac check, type: boolean }
   pull_request:
 concurrency:
   group: >-
@@ -25,12 +26,17 @@ env:
 jobs:
   release-gate:
     name: release-gate
+    if: github.event_name != 'release' || github.event.release.prerelease
     runs-on: macos-26
     timeout-minutes: 30
     outputs:
       tag: ${{ steps.assets.outputs.tag }}
       digests: ${{ steps.assets.outputs.digests }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
       - name: Download the uploaded archive
         id: assets
         env:
@@ -47,6 +53,8 @@ jobs:
           name="Snappy-${tag#v}.zip"
           gh release download "${tag}" -R "${REPO}" -p "${name}" -D "${RUNNER_TEMP}/uploaded"
           digests=$(gh api "repos/${REPO}/releases/tags/${tag}" --jq "${DIGESTS_QUERY}")
+          re='^[-.A-Za-z0-9_]+=sha256:[a-f0-9]{64}( [-.A-Za-z0-9_]+=sha256:[a-f0-9]{64})*$'
+          [[ ${digests} =~ ${re} ]] || { echo "Missing or invalid asset digest" >&2; exit 1; }
           sum=$(shasum -a 256 "${RUNNER_TEMP}/uploaded/${name}" | cut -d' ' -f1)
           for asset in "${name}" Snappy.zip; do
             want="${asset}=sha256:${sum}"
@@ -55,136 +63,138 @@ jobs:
           printf 'tag=%s\ndigests=%s\n' "${tag}" "${digests}" >> "${GITHUB_OUTPUT}"
           printf 'ARCHIVE=%s\n' "${RUNNER_TEMP}/uploaded/${name}" >> "${GITHUB_ENV}"
       - name: Signature and live smoke
+        env: { TEAM: 7GZM62ZFML, PORT: "39117" }
+        run: bash .github/release/mac-smoke.sh
+  promote:
+    name: promote
+    needs: release-gate
+    if: >-
+      (github.event_name == 'release' && github.event.release.prerelease)
+      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+      && inputs.promote && inputs.tag != '')
+    concurrency: { group: release-promote, cancel-in-progress: false }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # Update GitHub release latest/prerelease state.
+      actions: write # Dispatch post-promotion release-check workflow.
+      issues: write # Report promotion failure to the owner.
+    steps:
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: 0.13.9
+          checksum: a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5
+          enable-cache: false
+      - name: Verify Ed25519 and SHA-256
+        id: verify
         env:
-          TEAM: 7GZM62ZFML
-          PORT: "39117"
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-gate.outputs.tag }}
+          ED25519_VERIFY_PUB: ReJxRjP2wnAv9vOzLPn7RAldkN9osfdLUxc0msqdDXA=
         run: |
           set -euo pipefail
-          work=$(mktemp -d "${RUNNER_TEMP}/gate.XXXXXX")
-          daemon_pid='' app_pid=''
-          stop() { [[ -n $1 ]] || return 0
-            kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }
-          trap 'stop "${app_pid}"; stop "${daemon_pid}"' EXIT
-          swiftc -o "${work}/has-window" - <<'SWIFT'
-          import CoreGraphics
-          let pid = Int(CommandLine.arguments[1])!
-          let w = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly], kCGNullWindowID
-          ) as? [[String: Any]] ?? []
-          let found = w.contains {
-            $0[kCGWindowOwnerPID as String] as? Int == pid
-            && $0[kCGWindowLayer as String] as? Int == 0
-          }
-          exit(found ? 0 : 1)
-          SWIFT
-          ours="=anchor apple generic and certificate leaf[subject.OU] = \"${TEAM}\""
-          signature() {
-            local app=$1 assessed
-            codesign --verify --deep --strict --verbose=2 -R "${ours}" "${app}" &&
-              assessed=$(spctl --assess --type execute --verbose=4 "${app}" 2>&1) &&
-              printf '%s\n' "${assessed}" &&
-              grep -Fxq 'source=Notarized Developer ID' <<< "${assessed}" &&
-              xcrun stapler validate "${app}" &&
-              codesign --verify --deep --strict --verbose=2 \
-                -R "${ours}" "${app}/Contents/MacOS/snappyd" &&
-              codesign --verify --strict --check-notarization \
-                -R "=notarized" --verbose=2 "${app}/Contents/MacOS/snappyd"
-          }
-          daemon_answers() {
-            local app=$1 home=$2 rev=$3 health=''
-            local tok="${home}/.snappy-skills/daemon.token"
-            local addr="${home}/.snappy-skills/daemon.addr"
-            env -i HOME="${home}" TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-              "${app}/Contents/MacOS/snappyd" --listen "127.0.0.1:${PORT}" \
-              --token-file "${tok}" --address-file "${addr}" --profile desktop \
-              > "${home}/snappyd.log" 2>&1 &
-            daemon_pid=$!
-            for ((try=0; try<300; try++)); do
-              kill -0 "${daemon_pid}" 2>/dev/null || break
-              if [[ -s ${tok} ]] &&
-                health=$(curl -fsS -m 2 -H "Authorization: Bearer $(< "${tok}")" \
-                  "http://127.0.0.1:${PORT}/health" 2>/dev/null) &&
-                jq -e --argjson pid "${daemon_pid}" --arg revision "${rev}" \
-                  '.ok and .pid == $pid and .revision == $revision
-                  and (has("loading") | not)' <<< "${health}" > /dev/null
-              then
-                echo "ok snappyd ${daemon_pid}"
-                return 0
-              fi
-              sleep 0.2
-            done
-            echo "FAIL snappyd" >&2
-            tail -n 40 "${home}/snappyd.log"
-            return 1
-          }
-          first_window() {
-            local app=$1 home=$2
-            env -i HOME="${home}" CFFIXED_USER_HOME="${home}" \
-              TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-              USER="${USER}" LOGNAME="${USER}" \
-              "${app}/Contents/MacOS/Snappy" > "${home}/app.log" 2>&1 &
-            app_pid=$!
-            for ((try=0; try<60; try++)); do
-              kill -0 "${app_pid}" 2>/dev/null || break
-              if "${work}/has-window" "${app_pid}"; then
-                echo "ok Snappy ${app_pid}"
-                return 0
-              fi
-              sleep 1
-            done
-            echo "FAIL no window" >&2
-            tail -n 40 "${home}/app.log"
-            return 1
-          }
-          smoke() {
-            local app=$1 home rev status=0
-            home=$(mktemp -d "${work}/home.XXXXXX")
-            mkdir "${home}/.snappy-skills"
-            rev=$(plutil -extract SnappyPairedDaemonRevision raw \
-              -o - "${app}/Contents/Info.plist") || return 1
-            if daemon_answers "${app}" "${home}" "${rev}"; then
-              stop "${daemon_pid}"
-              daemon_answers "${app}" "${home}" "${rev}" &&
-                first_window "${app}" "${home}" || status=1
-            else
-              status=1
-            fi
-            stop "${app_pid}"; stop "${daemon_pid}"
-            app_pid='' daemon_pid=''
-            return "${status}"
-          }
-          unpack() {
-            local d; d=$(mktemp -d "${work}/unpacked.XXXXXX")
-            ditto -x -k "$1" "${d}"; printf '%s\n' "${d}/Snappy.app"
-          }
-          pack() { ditto -c -k --sequesterRsrc --keepParent "$1" "$2"; }
-          gates() {
-            echo "== ${1##*/}"
-            local app; app=$(unpack "$1"); refused=''
-            for gate in signature smoke; do
-              "${gate}" "${app}" || refused+=" ${gate}"
-            done
-            echo "${1##*/}:${refused:- none}"
-          }
-          must_refuse() {
-            gates "$2"
-            [[ " ${refused} " == *" $1 "* ]] || { echo "$1: ${2##*/}" >&2; exit 1; }
-          }
-          gates "${ARCHIVE}"
-          [[ -z ${refused} ]] || { echo "refused:${refused}" >&2; exit 1; }
-          app=$(unpack "${ARCHIVE}")
-          target="${app}/Contents/Resources/McpAppsHost/host.js"
-          cp "${target}" "${work}/original"
-          perl -e '
-            open my $f, "+<", $ARGV[0] or die;
-            read $f, my $b, 1; seek $f, 0, 0;
-            print {$f} chr(ord($b) ^ 1)
-          ' "${target}"
-          n=$({ cmp -l "${work}/original" "${target}" || true; } | wc -l)
-          ((n == 1)) || { echo "${n} bytes not 1" >&2; exit 1; }
-          pack "${app}" "${work}/one-byte.zip"
-          must_refuse signature "${work}/one-byte.zip"
-          app=$(unpack "${ARCHIVE}")
-          printf '#!/bin/sh\nexit 1\n' > "${app}/Contents/MacOS/snappyd"
-          pack "${app}" "${work}/daemon-exits.zip"
-          must_refuse smoke "${work}/daemon-exits.zip"
+          tag="${TAG}"
+          re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          [[ ${tag} =~ ${re} ]] || { echo "Invalid Mac gate tag" >&2; exit 1; }
+          version="${tag#v}"
+          work="${RUNNER_TEMP}/promote"
+          mkdir -p "${work}"
+          name="Snappy-${version}.zip"
+          gh release download "${tag}" \
+            -R "${REPO}" -p "${name}" \
+            -p "${name}.sha256" \
+            -p appcast.xml -D "${work}"
+          cd "${work}"
+          sha256sum -c "${name}.sha256"
+          export VERSION="${version}"
+          uv run --quiet --no-project \
+            --with 'cryptography==50.0.2' \
+            python -I - <<'PY'
+          import base64, os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          from cryptography.hazmat.primitives\
+          .asymmetric.ed25519 import Ed25519PublicKey
+
+          NS = "{http://www.andymatuschak.org"\
+          "/xml-namespaces/sparkle}"
+          key = os.environ["ED25519_VERIFY_PUB"]
+          ver = os.environ["VERSION"]
+          items = ET.parse("appcast.xml").findall(
+              "channel/item")
+          match = [i for i in items if i.findtext(
+              f"{NS}shortVersionString") == ver]
+          assert len(match) == 1
+          enc = match[0].find("enclosure")
+          sig = base64.b64decode(
+              enc.get(f"{NS}edSignature", ""))
+          archive = Path(
+              f"Snappy-{ver}.zip").read_bytes()
+          Ed25519PublicKey.from_public_bytes(
+              base64.b64decode(key)
+          ).verify(sig, archive)
+          print(f"Ed25519 verified for {ver}")
+          PY
+          prev=$(gh release view -R "${REPO}" \
+            --json tagName --jq .tagName \
+            2>/dev/null || echo "")
+          if [[ -n ${prev} ]]; then
+            newest=$(printf '%s\n' \
+              "${prev}" "${tag}" \
+              | sort -V | tail -n 1)
+            [[ ${newest} == "${tag}" ]] || {
+              echo "${tag} < ${prev}" >&2
+              exit 1
+            }
+          fi
+          printf 'tag=%s\nprev=%s\n' \
+            "${tag}" "${prev}" \
+            >> "${GITHUB_OUTPUT}"
+      - name: Promote to latest
+        id: promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.verify.outputs.tag }}
+          VERIFIED_DIGESTS: ${{ needs.release-gate.outputs.digests }}
+        run: |
+          set -euo pipefail
+          live=$(gh api "repos/${REPO}/releases/tags/${TAG}" | jq -er --arg tag "${TAG}" '
+            select(.tag_name == $tag and .prerelease and (.draft | not) and .immutable)
+            | [.assets[] | "\(.name)=\(.digest)"] | sort | join(" ")')
+          [[ -n ${VERIFIED_DIGESTS} && ${live} == "${VERIFIED_DIGESTS}" ]] ||
+            { echo "Mac gate digest set does not match release" >&2; exit 1; }
+          gh release edit "${TAG}" -R "${REPO}" --prerelease=false --latest
+      - name: Post-promote health check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ -n ${TAG} ]] || exit 0
+          url="https://github.com/${REPO}"
+          url+="/releases/latest/download/Snappy.zip"
+          code=$(curl -sS -L --retry 3 \
+            -o /dev/null -w '%{http_code}' "${url}")
+          [[ ${code} == 200 ]] || { echo "download: HTTP ${code}" >&2; exit 1; }
+          gh workflow run release-check.yml \
+            -R "${REPO}" --ref main
+      - name: Roll back only after a successful promotion
+        if: failure() && steps.promote.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.verify.outputs.tag }}
+          PREV: ${{ steps.verify.outputs.prev }}
+        run: |
+          set -euo pipefail
+          gh release edit "${TAG}" -R "${REPO}" --prerelease --latest=false
+          if [[ -n ${PREV} ]]; then
+            gh release edit "${PREV}" -R "${REPO}" --prerelease=false --latest
+          fi
+      - name: Alert on failed promotion
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          TAG: ${{ needs.release-gate.outputs.tag }}
+        run: gh issue create -R "${REPO}" --assignee "${OWNER}" --title "${TAG} failed" --body
+          "Run ${GITHUB_SERVER_URL}/${REPO}/actions/runs/${GITHUB_RUN_ID}"
