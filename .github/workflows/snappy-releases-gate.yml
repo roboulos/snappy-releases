@@ -77,8 +77,9 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          allowed='^(README[.]md|[.]mergify[.]yml|[.]pre-commit-config[.]yaml|[.]shellcheckrc'
-          allowed+='|[.]githooks/pre-commit|[.]github/dependabot[.]yml'
+          [[ -s SNAPPY-CONSTITUTION.toml ]] || { echo "no constitution" >&2; exit 1; }
+          allowed='^(README[.]md|SNAPPY-CONSTITUTION[.]toml|[.]mergify[.]yml|[.]shellcheckrc'
+          allowed+='|[.]pre-commit-config[.]yaml|[.]githooks/pre-commit|[.]github/dependabot[.]yml'
           allowed+='|[.]github/release/mac-smoke[.]sh|[.]github/workflows/[a-z-]+[.]yml)$'
           if extra=$(git ls-files | grep -Ev "${allowed}"); then
             printf 'not a release file:\n%s\n' "${extra}" >&2; status=1
@@ -86,6 +87,7 @@ jobs:
           wf_count=$(git ls-files '.github/workflows/*.yml' | wc -l)
           ((wf_count <= 6)) || { echo "workflows: ${wf_count} (max 6)" >&2; status=1; }
           while IFS= read -r -d '' f; do
+            [[ ${f} == SNAPPY-CONSTITUTION.toml ]] && continue
             lines=$(wc -l < "${f}")
             max=300; [[ ${f} != *.yml && ${f} != *.yaml ]] || max=200
             ((lines <= max)) || { echo "${f}: ${lines} lines (max ${max})" >&2; status=1; }
@@ -100,7 +102,7 @@ jobs:
           suppress+='|gitleaks:allow|zizmor:[[:space:]]*ignore|#!?\[allow\('
           suppress+='|swiftlint:disable|eslint-disable|#[[:space:]]*noqa'
           suppress+='|\b(TODO|FIXME|HACK|XXX)\b'
-          if hits=$(git grep -n -I -E "${suppress}" -- . \
+          if hits=$(git grep -n -I -E "${suppress}" -- . ':!SNAPPY-CONSTITUTION.toml' \
             ':!.github/workflows/snappy-releases-gate.yml'); then
             printf 'forbidden token:\n%s\n' "${hits}" >&2; status=1
           fi

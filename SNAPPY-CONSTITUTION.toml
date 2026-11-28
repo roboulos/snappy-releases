@@ -1,0 +1,106 @@
+# SNAPPY-CONSTITUTION.toml — Exhaustive Zero-Loophole 7-Repo Engineering Constitution
+# Authority: Robert Boulos (28 Nov 2026)
+# Enforcement: Zero grandfathering, zero allowlists, zero suppressions. Post-overhaul, any violating crate, target, skill, module, or file is DELETED (`git rm -rf`) first and replaced clean-room.
+
+[enforcement]
+mode = "delete_on_violation"
+allow_exemptions = false
+allow_baseline_files = false            # Hard ban on `crates/gate/src/baseline.rs` / `GATE_BASE_SHA` diff-only grandfathering and `.snappy/handroll-answers.toml`
+allow_inline_suppressions = false
+forbid_vacuous_negative_mergify_checks = true  # Must require positive `check-success=@snappy/manifest-verified` & `check-success=@snappy/zero-handrolls`, NEVER `-check-failure=`
+forbid_batch_issue_close_without_live_proof = true
+require_line1_rotten_callout = true
+
+[topology]
+# Hard target ceiling across all 7 repos (matches snappy-kernel & snappy-lanes SNAPPY-CONSTITUTION.toml — self-editing 80 -> 110 to stop deleting hand-rolls is forbidden):
+snappy_rust_max_crates = 80
+snappy_rust_max_crate_lines = 6000      # Hard cap (tests included); 5,800L touch floor. NEVER spawn `*-tests`, `*-draw`, `*-wire`, `*-started` satellite crates to dodge 6,000L — delete hand-rolls instead!
+forbid_satellite_shard_crates = true    # Bans `*-tests`, `*-test`, `*-draw`, `*-wire`, `*-started`, `screen-*`, `widget-*`
+snappy_swift_max_targets = 18           # Current rotten state: 72 targets -> consolidate & delete ~54 fragmented targets (incl. 138-file SnappyWidget*/WidgetPill* -> 1 cohesive SnappyHUD target <= 8 files)
+snappy_swift_max_target_lines = 6000
+snappy_kernel_max_files_per_skill = 12  # Current rotten state: up to 75 files/skill -> 1 skill = 1 clean Agent Skills 1.0 + plugin.json package
+snappy_builder_mcp_max_src_files = 60
+snappy_runner_max_crates = 4
+snappy_lanes_max_scripts = 20
+snappy_releases_max_workflows = 6
+
+max_directory_depth = 4                 # Relative to crate/target/skill root
+max_code_files_per_directory = 12       # Forces cohesive subdomain folders; kills 36-87 file flat dumps
+max_submodules_per_barrel = 12          # lib.rs / mod.rs / index.ts
+max_internal_deps_per_unit = 10         # Workspace crate/target fan-out cap (kills 25-dep God-crates)
+forbid_circular_dependencies = true
+enforce_strict_4_layer_dag = true       # 0:wire/schema -> 1:protocol/sdk -> 2:domain/service -> 3:transport/ui/bin
+
+[sizes]
+# Applies to EVERY source, script, config & workflow language (.rs, .swift, .ts, .tsx, .js, .mjs, .py, .sh, .yml) — ZERO scripts/gate/run.py (3,828L) or snappy-pr-gate.yml (952L) loopholes!
+max_code_file_lines = 300               # Target 80..220 lines
+max_test_file_lines = 350
+max_workflow_yaml_lines = 200
+forbid_single_helper_shard_files = true # Respects Swift G-16 one-type-per-file for legitimate domain types while banning `Widget*`/helper micro-sharding across dozens of 10-line files
+max_line_columns = 100                  # Hard fail > 100 columns (kills `.swiftlint.yml` 160-col & 71,698 >100-col lines)
+max_function_lines = 50
+max_type_body_lines = 100
+max_view_body_lines = 40                # SwiftUI View.body / TSX component render
+max_function_parameters = 5
+max_struct_or_model_fields = 10
+max_cyclomatic_complexity = 10
+max_cognitive_complexity = 15
+max_nesting_depth = 3
+
+[lint_and_safety]
+zero_warnings = true
+forbid_unsafe_code = true               # unsafe_code = "forbid"
+forbidden_suppression_tokens = [
+  "#[allow(", "#![allow(", "swiftlint:disable", "eslint-disable", "oxlint-disable",
+  "@ts-ignore", "@ts-expect-error", "# noqa", "# type: ignore", "shellcheck disable"
+]
+forbidden_unfinished_tokens = ["TODO", "FIXME", "HACK", "XXX", "todo!(", "unimplemented!(", "dbg!("]
+forbidden_panic_tokens_rust = [".unwrap()", ".expect(", "panic!(", "unreachable!("]
+forbidden_crash_tokens_swift = ["try!", "as!", "fatalError("]
+forbid_silent_error_drops = true        # 0 `let _ =`, 0 `catch {}`, 0 `catch { return [] }`
+max_duplicate_code_percent = 0.0        # jscpd --threshold 0 (blocks >= 12 lines)
+zero_dead_code_or_unused_deps = true    # cargo-machete, periphery, knip
+
+[concurrency_and_io]
+forbid_blocking_in_async_or_main_actor = true  # 0 std::fs / std::process::Command in async fn; 0 FileManager / Process() on @MainActor
+forbid_detached_untracked_tasks = true         # JoinSet / TaskTracker / structured TaskGroup only
+forbid_unbounded_channels_or_reads = true      # Bounded channels + explicit byte caps + explicit HTTP/RPC timeouts (<=10s)
+sqlite_pragmas_required = ["journal_mode=WAL", "synchronous=NORMAL", "busy_timeout=5000", "foreign_keys=ON"]
+
+[seams_and_contracts]
+# Every cross-process / cross-language / tool / protocol boundary MUST be a compile-time + runtime schema-validated seam:
+require_zod_strict_at_all_ts_boundaries = true          # Zod 4 (`z.strictObject` / `z.discriminatedUnion`) on EVERY MCP stdio, HTTP, webhook, skill `api.ts`, and env/config boundary; 0 raw `JSON.parse` / `as any` / plain-text stdout passthrough
+require_deny_unknown_fields_and_typed_enums_rust = true # `#[serde(deny_unknown_fields)]` + typed `schemars` enums; 0 `type: "string"` for finite modes (`permission_mode`, `effort`, `mode`); 0 `x-deserialize-default-on-error`; 0 duplicate `snake_case` + `environment.camelCase` shadow fields
+forbid_caller_bypass_permissions_magic_string = true    # Headless/background dispatch (`agent_start` remote, `agents_start_many`, `keep-working`, `WorkManifest`) MUST resolve `ACP` `Client::request_permission` non-interactively inside `acp-host` per manifest policy — NEVER hang on an unattended prompt when a caller omits `"bypassPermissions"`
+forbid_shell_script_seam_validators = true              # Hard ban on `check-daemon-row-kinds.sh` and regex seam scripts; Rust `schemars`/`aide` -> `openapi.json` -> `swift-openapi-generator` + `zod` codegen MUST make mismatched row/event kinds a compile error
+forbid_patching_poisoned_crates = true                  # Patching `crates/door-relay`, `crates/host-runs`, `crates/screen-*`, `crates/widget-*`, or `wait_ms` polling is a hard CI failure; DELETE and replace with open standard only
+
+[runtime_and_ui_budgets]
+daemon_localhost_p99_ms = 5
+daemon_max_route_ms = 25
+daemon_cold_start_ms = 150
+app_frame_budget_120hz_ms = 8.3
+app_hang_diagnostic_ceiling_ms = 250    # MetricKit MXHangDiagnostic == 0
+app_idle_ram_mib = 120
+app_idle_cpu_percent = 0.5
+pr_omnigate_critical_path_seconds = 25
+local_app_hotswap_seconds = 35
+widget_hud_max_files_total = 8          # Replaces 200-file WidgetPill + screen-widget-* disaster
+widget_hud_max_loc_total = 1200
+
+[lightning_strike_resilience]
+# Act-of-God / Power-Loss / SIGKILL -9 / Network-Cut / Disk-Full / Corrupt-State / Quota-Exhaustion Law
+require_crash_only_atomic_writes = true         # write temp -> fsync -> atomic rename -> fsync parent dir
+require_sigkill9_zero_dropped_turns = true      # AbandonProcessGroup + Unix socket FD reattach + ACP v2 session/resume + A2A SubscribeToTask
+require_sse_cursor_replay_on_partition = true   # Last-Event-ID + exponential backoff + full jitter
+require_disk_floor_self_heal_gib = 30           # Preemptive idle artifact reclaim before 25 GiB CI refusal floor
+require_monotonic_clock_for_timeouts = true     # Instant / ContinuousClock only; immune to NTP wall-clock jumps
+require_corrupt_cache_auto_quarantine = true    # Never crash-loop on corrupt cache/state; quarantine + emit OTLP error + rebuild
+require_acp_subscription_pool_failover = true   # Automatic cross-host hz1..hz5 pooled subscription failover on quota limit
+
+[multi_account_pool]
+# Day-Zero Core Product Law: Multiple accounts per vendor + multiple vendors work as ONE unified, zero-touch fleet pool:
+require_isolated_verified_account_homes = true          # Every account (`claude#*`, `google#*`, `chatgpt#*`, `grok#*`) runs in an isolated credential dir verified by distinct provider account UUID/email; `me.control.can_start == true` MUST share the exact same typed seam as `session-account` (`0` `"has no recorded provider account distinct from the own home"` split-brain)
+require_prestart_and_midturn_auto_failover = true       # Both pre-start admission (`agent_start`, `agents_start_many`, `keep-working`) AND mid-turn 429 MUST automatically fail over: (1) next open account on same vendor across fleet (with portable transcript handoff across isolated homes), then (2) next open vendor (`claude`, `google`/`antigravity`/`gemini`, `chatgpt`/`codex`, `grok`) — NEVER fail a job while ANY fleet subscription has room
+require_fleet_wide_account_lending = true               # Signing in once in `Snappy.app` makes every open subscription usable across `MacBook Pro`, `Mac mini`, and `hz1`–`hz5` with automatic OAuth refresh and live non-stale quota telemetry (`room.stale == false`)
+require_durable_fanout_and_session_stores = true        # `agents_start_many` (`fan_*`) and `acp-host` MUST persist in SQLite `Stores` so `snappy-daemon` hot-upgrades never wipe job IDs (`0` `job_not_found` after `install-macos`/`install-linux`)
