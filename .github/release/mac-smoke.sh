@@ -25,11 +25,11 @@ func scan() -> (main: Bool, hud: Bool) {
       let bh = (b["Height"] as? NSNumber)?.doubleValue else { continue }
     let l = w[kCGWindowLayer as String] as? Int ?? -1; m = m || (l == 0 && bw >= 640 && bh >= 400)
     h = h || (l == 3 && bw >= 280 && bh >= 40) }; return (m, h) }
-tgt?.activate(); RunLoop.current.run(until: Date().addingTimeInterval(0.25)); let s0 = scan()
-guard s0.main && s0.hud else { exit(1) }; NSApp.setActivationPolicy(.regular)
-let wn = NSWindow(contentRect: .init(x: 20, y: 20, width: 99, height: 99), styleMask: [.titled],
-  backing: .buffered, defer: false); wn.makeKeyAndOrderFront(nil); NSApp.activate()
-RunLoop.current.run(until: Date().addingTimeInterval(0.35)); guard scan().hud else {
+tgt?.activate(); RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+let s0 = scan(), pr = NSApplication.shared; guard s0.main && s0.hud else { exit(1) }
+pr.setActivationPolicy(.regular); let wn = NSWindow(contentRect: .init(x: 9, y: 9, width: 99,
+  height: 99), styleMask: .titled, backing: .buffered, defer: false); wn.makeKeyAndOrderFront(nil)
+pr.activate(); RunLoop.current.run(until: Date().addingTimeInterval(0.35)); guard scan().hud else {
   FileHandle.standardError.write(Data("hud=0 act=\(tgt?.isActive ?? false)\n".utf8)); exit(4) }
 if AXIsProcessTrusted() { var q = [AXUIElementCreateApplication(pid_t(pid))], n = 0
   var ids = Set<String>(); let ks = [kAXIdentifierAttribute, kAXTitleAttribute,
