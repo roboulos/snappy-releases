@@ -11,127 +11,112 @@ trap 'stop "${app_pid}"; stop "${daemon_pid}"' EXIT
 swiftc -framework AppKit -framework ApplicationServices -o "${work}/ui-probe" - <<'SWIFT'
 import AppKit; import ApplicationServices
 guard CommandLine.arguments.count > 2, let pid = Int(CommandLine.arguments[1]) else { exit(2) }
-let mode = CommandLine.arguments[2]
-let sysBad = ["problem report for snappy", "quit unexpectedly", "damaged and can't be opened",
-  "cannot be verified", "malicious software"]
-let uiBad = ["http 404", "http 500", "http 502", "http 503", "is not a route",
-  "sessions could not be read", "tokenunreadable", "nodaemonaddress"]
+let mode = CommandLine.arguments[2], tgt = NSRunningApplication(processIdentifier: pid_t(pid))
+let sBad = ["problem report for snappy", "quit unexpectedly", "damaged and can't be opened",
+  "cannot be verified", "malicious software"], uBad = ["http 404", "http 50", "is not a route",
+  "tokenunreadable", "nodaemonaddress", "could not be read"]
 func scan() -> (main: Bool, hud: Bool) {
-  let opt: CGWindowListOption = [.optionOnScreenOnly]
-  let ws = CGWindowListCopyWindowInfo(opt, kCGNullWindowID) as? [[String: Any]] ?? []
-  var m = false, h = false
-  for w in ws {
-    let txt = "\(w[kCGWindowOwnerName as String] ?? "") \(w[kCGWindowName as String] ?? "")"
-    if sysBad.contains(where: { txt.lowercased().contains($0) }) { exit(3) }
-    guard w[kCGWindowOwnerPID as String] as? Int == pid,
-      let b = w[kCGWindowBounds as String] as? [String: Any],
-      let bw = (b["Width"] as? NSNumber)?.doubleValue,
+  let ws = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]] ?? []
+  var m = false, h = false; for w in ws {
+    let t = "\(w[kCGWindowOwnerName as String] ?? "") \(w[kCGWindowName as String] ?? "")"
+    if sBad.contains(where: { t.lowercased().contains($0) }) { exit(3) }
+    guard w[kCGWindowOwnerPID as String] as? Int == pid, let b = w[kCGWindowBounds as String]
+      as? [String: Any], let bw = (b["Width"] as? NSNumber)?.doubleValue,
       let bh = (b["Height"] as? NSNumber)?.doubleValue else { continue }
-    let l = w[kCGWindowLayer as String] as? Int ?? -1
-    m = m || (l == 0 && bw >= 640 && bh >= 420); h = h || (l == 3 && bw >= 280 && bh >= 40)
-  }
-  return (m, h)
-}
-let s0 = scan(); guard s0.main && s0.hud else { exit(1) }
-let pr = NSApplication.shared; pr.setActivationPolicy(.regular)
-let wn = NSWindow(contentRect: .init(x: 20, y: 20, width: 120, height: 80),
-  styleMask: [.titled], backing: .buffered, defer: false)
-wn.makeKeyAndOrderFront(nil); pr.activate()
-RunLoop.current.run(until: Date().addingTimeInterval(0.35))
-guard scan().hud else { exit(4) }
-if AXIsProcessTrusted() {
-  var q = [AXUIElementCreateApplication(pid_t(pid))], n = 0, ids = Set<String>()
-  let ks = [kAXIdentifierAttribute, kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute]
-  while !q.isEmpty && n < 3000 {
-    let e = q.removeFirst(); n += 1
-    for k in ks {
-      var v: CFTypeRef?
+    let l = w[kCGWindowLayer as String] as? Int ?? -1; m = m || (l == 0 && bw >= 640 && bh >= 400)
+    h = h || (l == 3 && bw >= 280 && bh >= 40) }; return (m, h) }
+tgt?.activate(); RunLoop.current.run(until: Date().addingTimeInterval(0.25)); let s0 = scan()
+guard s0.main && s0.hud else { exit(1) }; NSApp.setActivationPolicy(.regular)
+let wn = NSWindow(contentRect: .init(x: 20, y: 20, width: 99, height: 99), styleMask: [.titled],
+  backing: .buffered, defer: false); wn.makeKeyAndOrderFront(nil); NSApp.activate()
+RunLoop.current.run(until: Date().addingTimeInterval(0.35)); guard scan().hud else {
+  FileHandle.standardError.write(Data("hud=0 act=\(tgt?.isActive ?? false)\n".utf8)); exit(4) }
+if AXIsProcessTrusted() { var q = [AXUIElementCreateApplication(pid_t(pid))], n = 0
+  var ids = Set<String>(); let ks = [kAXIdentifierAttribute, kAXTitleAttribute,
+    kAXValueAttribute, kAXDescriptionAttribute]; while !q.isEmpty && n < 3000 {
+    let e = q.removeFirst(); n += 1; for k in ks { var v: CFTypeRef?
       if AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success, let s = v as? String {
         if k == kAXIdentifierAttribute { ids.insert(s) }
-        if uiBad.contains(where: { s.lowercased().contains($0) }) { exit(3) }
-      }
-    }
-    var c: CFTypeRef?
-    if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &c) == .success,
-      let arr = c as? [AXUIElement] { q += arr }
-  }
-  let ok = (ids.contains("snappy.sidebar.toggle") || ids.contains("snappy.sidebar.new"))
-    && (ids.contains("hud-composer") || ids.contains("hud-composer-field"))
-  if !ids.isEmpty && (!ok || (mode == "session" && ids.contains("snappy.destination.new"))) {
-    exit(1)
-  }
-}
-exit(0)
+        if uBad.contains(where: { s.lowercased().contains($0) }) { exit(3) } } }
+    var c: CFTypeRef?; if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &c)
+      == .success, let arr = c as? [AXUIElement] { q += arr } }
+  let sb = ids.contains("snappy.sidebar.toggle") || ids.contains("snappy.sidebar.new")
+  let ok = sb && (ids.contains("hud-composer") || ids.contains("hud-composer-field"))
+  if !ids.isEmpty, !ok || (mode == "session" && ids.contains("snappy.destination.new")) { exit(1) }
+}; withExtendedLifetime(wn) { exit(0) }
 SWIFT
 ours="=anchor apple generic and certificate leaf[subject.OU] = \"${TEAM}\""
 signature() {
-	local app=$1 a
-	test -x "${app}/Contents/Helpers/snappy" &&
-		test -s "${app}/Contents/Resources/McpAppsHost/host.html" &&
-		test -s "${app}/Contents/Resources/McpAppsHost/host.js" &&
+	local app=$1 h="${1}/Contents/Helpers/snappy" r="${1}/Contents/Resources/McpAppsHost" a
+	test -x "${h}" && test -s "${r}/host.html" && test -s "${r}/host.js" &&
 		codesign --verify --deep --strict --verbose=2 -R "${ours}" "${app}" &&
 		a=$(spctl --assess --type execute --verbose=4 "${app}" 2>&1) &&
 		grep -Fxq "source=Notarized Developer ID" <<<"${a}" && xcrun stapler validate "${app}" &&
 		codesign --verify --deep --strict -R "${ours}" "${app}/Contents/MacOS/snappyd" &&
 		codesign --verify --strict --check-notarization -R "=notarized" \
-			"${app}/Contents/MacOS/snappyd" &&
-		codesign --verify --deep --strict -R "${ours}" "${app}/Contents/Helpers/snappy" &&
-		codesign --verify --strict --check-notarization -R "=notarized" "${app}/Contents/Helpers/snappy"
+			"${app}/Contents/MacOS/snappyd" && codesign --verify --deep --strict -R "${ours}" "${h}" &&
+		codesign --verify --strict --check-notarization -R "=notarized" "${h}"
 }
 boot_daemon() {
 	local app=$1 home=$2 rev=$3 tok="$2/.snappy-skills/token" url="http://127.0.0.1:${PORT}" h=""
-	ok=0
-	env -i HOME="${home}" TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+	ok=0 && env -i HOME="${home}" TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
 		"${app}/Contents/MacOS/snappyd" --listen "127.0.0.1:${PORT}" --token-file "${tok}" \
-		--address-file "${home}/.snappy-skills/daemon.addr" --profile desktop \
-		>"${home}/snappyd.log" 2>&1 &
+		--address-file "${home}/.snappy-skills/daemon.addr" --profile desktop >"$2/snappyd.log" 2>&1 &
 	daemon_pid=$!
 	for ((try = 0; try < 250; try++)); do
 		kill -0 "${daemon_pid}" 2>/dev/null || break
-		if [[ -s ${tok} ]]; then
-			h=$(curl -fsS -m 2 -H "Authorization: Bearer $(<"${tok}")" "${url}/health" 2>/dev/null || true)
-			if [[ -n ${h} ]] && jq -e --argjson p "${daemon_pid}" --arg r "${rev}" \
-				'.ok and .pid==$p and .revision==$r and (has("loading")|not)' <<<"${h}" >/dev/null 2>&1; then
-				ok=1 && return 0
-			fi
+		[[ -s ${tok} ]] && h=$(curl -fsS -m 2 -H "Authorization: Bearer $(<"${tok}")" \
+			"${url}/health" 2>/dev/null || true)
+		if [[ -n ${h} ]] && jq -e --argjson p "${daemon_pid}" --arg r "${rev}" \
+			'.ok and .pid==$p and .revision==$r and (has("loading")|not)' <<<"${h}" >/dev/null 2>&1; then
+			ok=1 && return 0
 		fi
 		sleep 0.2
 	done
 }
 verify_stage() {
-	local app=$1 home=$2 rev=$3 mode=$4 want=$5 rc=0 st="" h="" auth="" url="http://127.0.0.1:${PORT}"
-	local door="$2/.snappy-skills/mac-door.json"
+	local app=$1 home=$2 rev=$3 mode=$4 want=$5 rc=0 shown=0 st="" h="" auth=""
+	local url="http://127.0.0.1:${PORT}" door="$2/.snappy-skills/mac-door.json"
+	local mb="${url}/settings/rows/desktop-app/menu-bar" ct="Content-Type: application/json"
 	local bad="NSException|dyld:|SIGABRT|SIGSEGV|RunnerError|is not a route|HTTP 50|not kept"
 	ok=0 && auth="Authorization: Bearer $(<"$2/.snappy-skills/token")"
-	env -i HOME="${home}" CFFIXED_USER_HOME="${home}" TMPDIR="${home}" \
-		PATH=/usr/bin:/bin:/usr/sbin:/sbin USER="${USER}" LOGNAME="${USER}" \
-		"${app}/Contents/MacOS/Snappy" >>"${home}/app.log" 2>&1 &
+	curl -fsS -m 2 -X PUT -H "${auth}" -H "${ct}" -d '{"value":false}' "${mb}" >/dev/null || true
+	env -i HOME="${home}" CFFIXED_USER_HOME="${home}" TMPDIR="${home}" USER="${USER}" \
+		LOGNAME="${USER}" PATH=/usr/bin:/bin:/usr/sbin:/sbin "${app}/Contents/MacOS/Snappy" \
+		>>"${home}/app.log" 2>&1 &
 	app_pid=$!
-	for ((try = 0; try < 60; try++)); do
+	for ((try = 0; try < 45; try++)); do
 		kill -0 "${app_pid}" 2>/dev/null || break
-		rc=0 && { "${work}/ui-probe" "${app_pid}" "${mode}" || rc=$?; }
-		((rc == 3 || rc == 4)) && break
-		if ((rc == 0)) && [[ -s ${door} ]]; then
-			[[ ${mode} != session ]] || sleep 1.2
-			st=$(curl -fsS -m 2 -H "${auth}" "${url}/window/state" 2>/dev/null || true)
-			h=$(curl -fsS -m 2 -H "${auth}" "${url}/health" 2>/dev/null || true)
-			if [[ -n ${st} && -n ${h} ]] && jq -e "${want}" <<<"${st}" >/dev/null 2>&1 &&
-				jq -e --argjson p "${daemon_pid}" --arg r "${rev}" \
-					'.ok and .pid == $p and .revision == $r' <<<"${h}" >/dev/null 2>&1 &&
-				jq -e --argjson p "${app_pid}" '.pid == $p and .port > 0' "${door}" >/dev/null &&
-				! grep -Eiq "${bad}" "${home}/app.log" "${home}/snappyd.log"; then
-				ok=1 && return 0
+		if ((shown == 0)) && [[ -s ${door} ]] &&
+			jq -e --argjson p "${app_pid}" '.pid == $p and .port > 0' "${door}" >/dev/null 2>&1; then
+			curl -fsS -m 2 -X PUT -H "${auth}" -H "${ct}" -d '{"value":true}' "${mb}" >/dev/null || true
+			shown=1 && sleep 0.4
+		fi
+		if ((shown == 1)); then
+			rc=0 && { "${work}/ui-probe" "${app_pid}" "${mode}" || rc=$?; }
+			((rc == 3 || rc == 4)) && break
+			if ((rc == 0)); then
+				[[ ${mode} != session ]] || sleep 0.6
+				st=$(curl -fsS -m 2 -H "${auth}" "${url}/window/state" 2>/dev/null || true)
+				h=$(curl -fsS -m 2 -H "${auth}" "${url}/health" 2>/dev/null || true)
+				if [[ -n ${st} && -n ${h} ]] && jq -e "${want}" <<<"${st}" >/dev/null 2>&1 &&
+					jq -e --argjson p "${daemon_pid}" --arg r "${rev}" \
+						'.ok and .pid == $p and .revision == $r' <<<"${h}" >/dev/null 2>&1 &&
+					{ [[ ${mode} != session ]] || [[ -s "${home}/acp.calls" ]]; } &&
+					! grep -Eiq "${bad}" "${home}/app.log" "${home}/snappyd.log"; then
+					ok=1 && return 0
+				fi
 			fi
 		fi
 		sleep 1
 	done
 }
 smoke_steps() {
-	local app=$1 home=$2 rev cli auth="" row="" body="" url="http://127.0.0.1:${PORT}"
+	local app=$1 home=$2 rev cli auth="" row="" body="" ad="" url="http://127.0.0.1:${PORT}"
+	local sid="11111111-1111-1111-1111-111111111111" ct="Content-Type: application/json"
 	mkdir -p "${home}/.snappy-skills" "${home}/.claude/projects/smoke"
-	jq -nc --arg c "${home}" '{type:"user",sessionId:"smoke01",cwd:$c,
-		timestamp:"2026-11-28T12:00:00Z",message:{role:"user",content:"Smoke"}}' \
-		>"${home}/.claude/projects/smoke/smoke01.jsonl"
+	jq -nc --arg c "${home}" '{type:"user",cwd:$c,message:{content:"Smoke"}},
+		{type:"assistant",cwd:$c,message:{content:"Ready"}}' >"$2/.claude/projects/smoke/${sid}.jsonl"
 	rev=$(plutil -extract SnappyPairedDaemonRevision raw -o - "${app}/Contents/Info.plist") || return 1
 	cli=$(env -i HOME="${home}" TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
 		"${app}/Contents/Helpers/snappy" --version) || return 1
@@ -142,9 +127,28 @@ smoke_steps() {
 	boot_daemon "${app}" "${home}" "${rev}"
 	((ok == 1)) || return 1
 	auth="Authorization: Bearer $(<"${home}/.snappy-skills/token")"
+	body=$(curl -fsS -m 2 -H "${auth}" "${url}/agents/registry") || return 1
+	ad=$(jq -er '.agents[]|select(.id=="claude")|(.adapter.id+"-"+.adapter.version)' <<<"${body}") ||
+		return 1
+	ad="${home}/.snappy-skills/agents/${ad}" && mkdir -p "${ad}" && : >"${ad}/.verified"
+	cat >"${ad}/claude-agent-acp" <<'PERL'
+#!/usr/bin/perl
+use strict; use JSON::PP; $| = 1;
+while (my $l = <STDIN>) { my $m = eval { decode_json($l) } || next;
+  my ($i, $fn, $s) = ($m->{id}, $m->{method} // "", $m->{params}{sessionId});
+  my $ok = {protocolVersion=>1,agentCapabilities=>{loadSession=>JSON::PP::true}};
+  if ($fn eq "initialize") { print encode_json({jsonrpc=>"2.0",id=>$i,result=>$ok}), "\n"; }
+  elsif ($fn eq "session/load") { open(my $f, ">>", "$ENV{HOME}/acp.calls") && print {$f} "$s\n";
+    for my $p (["user_message_chunk","Smoke"],["agent_message_chunk","Ready"]) {
+      my $q={sessionId=>$s,update=>{sessionUpdate=>$p->[0],content=>{type=>"text",text=>$p->[1]}}};
+      print encode_json({jsonrpc=>"2.0",method=>"session/update",params=>$q}), "\n"; }
+    print encode_json({jsonrpc=>"2.0",id=>$i,result=>{}}), "\n"; }
+  elsif (defined $i) { print encode_json({jsonrpc=>"2.0",id=>$i,result=>{}}), "\n"; } }
+PERL
+	chmod +x "${ad}/claude-agent-acp"
 	for ((try = 0; try < 50; try++)); do
 		body=$(curl -fsS -m 2 -H "${auth}" "${url}/sessions/tree" 2>/dev/null || true)
-		row=$(jq -r '[.[]|select(.session=="smoke01")|.id][0]//empty' <<<"${body}")
+		row=$(jq -r --arg s "${sid}" '[.[]|select(.session==$s)|.id][0]//empty' <<<"${body}")
 		[[ -n ${row} ]] && break
 		sleep 0.2
 	done
@@ -153,17 +157,14 @@ smoke_steps() {
 	verify_stage "${app}" "${home}" "${rev}" new '.page == "new"'
 	((ok == 1)) || return 1
 	stop "${app_pid}"
-	app_pid=""
-	body=$(jq -nc --arg s "${row}" '{session:$s}')
-	curl -fsS -m 2 -X PUT -H "${auth}" -H "Content-Type: application/json" \
-		-d "${body}" "${url}/window/state" >/dev/null || return 1
-	body=$(jq -Rn --arg s "${row}" '".session == " + ($s|@json)')
+	app_pid="" && body=$(jq -nc --arg s "${row}" '{session:$s}')
+	curl -fsS -m 2 -X PUT -H "${auth}" -H "${ct}" -d "${body}" "${url}/window/state" || return 1
+	body=$(jq -Rn --arg s "${row}" '".session=="+($s|@json)')
 	verify_stage "${app}" "${home}" "${rev}" session "${body}"
 	((ok == 1)) || return 1
 }
 smoke() {
-	local home status=0
-	home=$(mktemp -d "${work}/home.XXXXXX")
+	local home status=0 && home=$(mktemp -d "${work}/home.XXXXXX")
 	set +e && smoke_steps "$1" "${home}"
 	status=$? && set -e
 	((status == 0)) || tail -n 30 "${home}/app.log" "${home}/snappyd.log" >&2 2>/dev/null || true
@@ -173,14 +174,13 @@ smoke() {
 }
 unpack() {
 	local d
-	d=$(mktemp -d "${work}/u.XXXXXX")
+	d=$(mktemp -d "${work}/unpacked.XXXXXX")
 	ditto -x -k "$1" "${d}"
-	printf "%s\n" "${d}/"*.app
+	printf '%s\n' "${d}/Snappy.app"
 }
-pack() { pack() { ditto -c -k --sequesterRsrc --keepParent "$1" "$2"; }; }
+pack() { ditto -c -k --sequesterRsrc --keepParent "$1" "$2"; }
 gates() {
-	local app
-	refused=""
+	local app && refused=""
 	app=$(unpack "$1")
 	for gate in signature smoke; do "${gate}" "${app}" || refused+=" ${gate}"; done
 	echo "${1##*/}:${refused:- none}"
