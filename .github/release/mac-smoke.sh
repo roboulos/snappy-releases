@@ -138,7 +138,7 @@ while (my $l = <STDIN>) { my $m = eval { decode_json($l) } || next;
   my ($i, $fn, $s) = ($m->{id}, $m->{method} // "", $m->{params}{sessionId});
   my $ok = {protocolVersion=>1,agentCapabilities=>{loadSession=>JSON::PP::true}};
   if ($fn eq "initialize") { print encode_json({jsonrpc=>"2.0",id=>$i,result=>$ok}), "\n"; }
-  elsif ($fn eq "session/load") { open(my $f, ">>", "$ENV{HOME}/acp.calls") && print {$f} "$s\n";
+  elsif ($fn eq "session/load") { if (open my $f,">>","$ENV{HOME}/acp.calls") { print {$f} "$s\n" }
     for my $p (["user_message_chunk","Smoke"],["agent_message_chunk","Ready"]) {
       my $q={sessionId=>$s,update=>{sessionUpdate=>$p->[0],content=>{type=>"text",text=>$p->[1]}}};
       print encode_json({jsonrpc=>"2.0",method=>"session/update",params=>$q}), "\n"; }
