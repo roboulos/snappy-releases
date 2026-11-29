@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${RUNNER_TEMP:?}" "${TEAM:?}" "${PORT:?}" "${ARCHIVE:?}"
-work=$(mktemp -d "${RUNNER_TEMP}/gate.XXXXXX")
+work=$(mktemp -d "${RUNNER_TEMP}/gate.XXXXXX") url="http://127.0.0.1:${PORT}"
 daemon_pid="" app_pid="" ok=0
 stop() { [[ -z $1 ]] || {
 	kill "$1" 2>/dev/null || true
@@ -40,10 +40,11 @@ if AXIsProcessTrusted() { var q = [AXUIElementCreateApplication(pid_t(pid))], n 
         if uBad.contains(where: { s.lowercased().contains($0) }) { exit(3) } } }
     var c: CFTypeRef?; if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &c)
       == .success, let arr = c as? [AXUIElement] { q += arr } }
-  let ok = (ids.contains("snappy.sidebar.toggle") || ids.contains("snappy.sidebar.new"))
-    && (ids.contains("hud-composer") || ids.contains("hud-composer-field"))
-  if !ids.isEmpty, !ok || (mode=="session" && ids.contains("snappy.destination.new")) { exit(1) }
-}; withExtendedLifetime(wn) { exit(0) }
+  if ids.contains("snappy.new.screen-problem") || ids.contains("snappy.composer.error") { exit(3) }
+  let ok = (ids.contains("snappy.sidebar.new") || ids.contains("snappy.sidebar.sessions"))
+    && (ids.contains("hud-composer") || ids.contains("hud-composer-field")) && (mode == "new"
+    ? ids.contains("snappy.destination.new") : ids.contains("snappy.transcript.page"))
+  if !ids.isEmpty && !ok { exit(1) } }; withExtendedLifetime(wn) { exit(0) }
 SWIFT
 ours="=anchor apple generic and certificate leaf[subject.OU] = \"${TEAM}\""
 signature() {
@@ -58,7 +59,7 @@ signature() {
 		codesign --verify --strict --check-notarization -R "=notarized" "${h}"
 }
 boot_daemon() {
-	local app=$1 home=$2 rev=$3 tok="$2/.snappy-skills/token" url="http://127.0.0.1:${PORT}" h=""
+	local app=$1 home=$2 rev=$3 tok="$2/.snappy-skills/token" h=""
 	ok=0
 	env -i HOME="${home}" TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
 		"${app}/Contents/MacOS/snappyd" --listen "127.0.0.1:${PORT}" --token-file "${tok}" \
@@ -75,47 +76,38 @@ boot_daemon() {
 		sleep 0.2
 	done
 }
-verify_stage() {
-	local app=$1 home=$2 rev=$3 mode=$4 want=$5 rc=0 shown=0 st="" h="" auth=""
-	local url="http://127.0.0.1:${PORT}" door="$2/.snappy-skills/mac-door.json"
-	local mb="${url}/settings/rows/desktop-app/menu-bar" ct="Content-Type: application/json"
-	local bad="NSException|dyld:|SIGABRT|SIGSEGV|RunnerError|is not a route|HTTP 50|not kept"
-	ok=0 && auth="Authorization: Bearer $(<"$2/.snappy-skills/token")"
-	curl -fsS -m 2 -X PUT -H "${auth}" -H "${ct}" -d '{"value":false}' "${mb}" >/dev/null 2>&1 || true
-	env -i HOME="${home}" CFFIXED_USER_HOME="${home}" TMPDIR="${home}" USER="${USER}" \
-		LOGNAME="${USER}" PATH=/usr/bin:/bin:/usr/sbin:/sbin "${app}/Contents/MacOS/Snappy" \
-		>>"${home}/app.log" 2>&1 &
-	app_pid=$!
-	for ((try = 0; try < 45; try++)); do
+check_stage() {
+	local rev=$2 mode=$3 rc=0 dp="" dk="" dw="" h="" auth="" door="$1/.snappy-skills/mac-door.json"
+	local bad="NSException|dyld:|SIGABRT|SIGSEGV|RunnerError|is not a route|HTTP 50"
+	ok=0 && auth="Authorization: Bearer $(<"$1/.snappy-skills/token")"
+	for ((try = 0; try < 35; try++)); do
 		kill -0 "${app_pid}" 2>/dev/null || break
-		if ((shown == 0)) && [[ -s ${door} ]] &&
-			jq -e --argjson p "${app_pid}" '.pid == $p and .port > 0' "${door}" >/dev/null 2>&1; then
-			curl -fsS -m 2 -X PUT -H "${auth}" -H "${ct}" -d '{"value":true}' "${mb}" >/dev/null 2>&1 || true
-			shown=1 && sleep 0.4
-		fi
-		if ((shown == 1)); then
-			rc=0 && { "${work}/ui-probe" "${app_pid}" "${mode}" >>"$2/trace.log" 2>&1 || rc=$?; }
+		if [[ -s ${door} ]] && read -r dp dk < <(jq -r --argjson p "${app_pid}" \
+			'select(.pid==$p and .port>0)|"\(.port) \(.key)"' "${door}" 2>/dev/null || true) &&
+			[[ -n ${dp} && -n ${dk} ]]; then
+			dw=$(curl -fsS -m 2 -H "x-snappy-mac-key: ${dk}" \
+				"http://127.0.0.1:${dp}/mac/windows" 2>/dev/null || true)
+			rc=0 && { "${work}/ui-probe" "${app_pid}" "${mode}" >>"$1/trace.log" 2>&1 || rc=$?; }
 			((rc == 3 || rc == 4)) && break
-			if ((rc == 0)); then
-				[[ ${mode} != session ]] || sleep 1.2
-				st=$(curl -fsS -m 2 -H "${auth}" "${url}/window/state" 2>/dev/null || true)
-				h=$(curl -fsS -m 2 -H "${auth}" "${url}/health" 2>/dev/null || true)
-				if [[ -n ${st} && -n ${h} ]] && jq -e "${want}" <<<"${st}" >/dev/null 2>&1 &&
-					jq -e --argjson p "${daemon_pid}" --arg r "${rev}" \
-						'.ok and .pid == $p and .revision == $r' <<<"${h}" >/dev/null 2>&1 &&
-					! grep -Eiq "${bad}" "${home}/app.log" "${home}/snappyd.log"; then
-					ok=1 && return 0
-				fi
+			h=$(curl -fsS -m 2 -H "${auth}" "${url}/health" 2>/dev/null || true)
+			if ((rc == 0)) && [[ -n ${dw} && -n ${h} ]] && jq -e --argjson p "${app_pid}" \
+				'.ok and ([.windows[]|select(.pid==$p)]|length)>=2' <<<"${dw}" >/dev/null 2>&1 &&
+				jq -e --argjson p "${daemon_pid}" --arg r "${rev}" \
+					'.ok and .pid==$p and .revision==$r' <<<"${h}" >/dev/null 2>&1 &&
+				! grep -Eiq "${bad}" "$1/app.log" "$1/snappyd.log"; then
+				ok=1 && return 0
 			fi
 		fi
 		sleep 1
 	done
 }
 smoke_steps() {
-	local app=$1 home=$2 rev cli auth="" row="" body="" ad="" url="http://127.0.0.1:${PORT}"
-	local sid="11111111-1111-1111-1111-111111111111" ct="Content-Type: application/json"
+	local app=$1 home=$2 rev cli auth="" body="" ad=""
+	local s1="11111111-1111-1111-1111-111111111111" s2="22222222-2222-2222-2222-222222222222"
+	local lsr="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework"
 	local pf="$2/.claude/projects/smoke" && mkdir -p "$2/.snappy-skills" "${pf}"
-	jq -nc --arg c "$2" '{type:"user",cwd:$c,message:{content:"Smoke"}}' >"${pf}/${sid}.jsonl"
+	jq -nc --arg c "$2" '{type:"user",cwd:$c,message:{content:"Smoke"}}' |
+		tee "${pf}/${s1}.jsonl" >"${pf}/${s2}.jsonl"
 	rev=$(plutil -extract SnappyPairedDaemonRevision raw -o - "${app}/Contents/Info.plist") || return 1
 	cli=$(env -i HOME="${home}" TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
 		"${app}/Contents/Helpers/snappy" --version) || return 1
@@ -129,14 +121,15 @@ smoke_steps() {
 	ad="${home}/.snappy-skills/agents/${ad}" && mkdir -p "${ad}" && : >"${ad}/.verified"
 	cat >"${ad}/claude-agent-acp" <<'PERL'
 #!/usr/bin/perl
-use strict; use JSON::PP; $| = 1; my $sid = "11111111-1111-1111-1111-111111111111";
+use strict; use JSON::PP; $| = 1; my @ss = map { $_ x 8 . "-" . ($_ x 4 . "-") x 3 . $_ x 12 } 1,2;
 sub rp { print encode_json({jsonrpc=>"2.0",id=>$_[0],result=>$_[1]}), "\n" }
 while (my $l = <STDIN>) { my $m = eval { decode_json($l) } || next;
-  my ($i, $fn, $s) = ($m->{id}, $m->{method} // "", $m->{params}{sessionId} // $sid);
+  my ($i, $fn, $s) = ($m->{id}, $m->{method} // "", $m->{params}{sessionId} // $ss[0]);
   my $c = {loadSession=>JSON::PP::true,sessionCapabilities=>{list=>{}}};
   if ($fn eq "initialize") { rp($i, {protocolVersion=>1,agentCapabilities=>$c}); }
-  elsif ($fn eq "session/list") { rp($i, {sessions=>[{sessionId=>$sid,cwd=>$ENV{HOME}}]}); }
+  elsif ($fn eq "session/list") { rp($i, {sessions=>[map {{sessionId=>$_,cwd=>$ENV{HOME}}} @ss]}); }
   elsif ($fn eq "session/load") {
+    if (open my $f, ">>", "$ENV{HOME}/loaded") { print {$f} "$s\n"; close $f; }
     for my $p (["user_message_chunk","Smoke"],["agent_message_chunk","Ready"]) {
       my $q={sessionId=>$s,update=>{sessionUpdate=>$p->[0],content=>{type=>"text",text=>$p->[1]}}};
       print encode_json({jsonrpc=>"2.0",method=>"session/update",params=>$q}), "\n"; }
@@ -148,27 +141,34 @@ PERL
 	auth="Authorization: Bearer $(<"$2/.snappy-skills/token")"
 	for ((try = 0; try < 30; try++)); do
 		body=$(curl -fsS -m 6 -H "${auth}" "${url}/sessions/tree" 2>/dev/null || true)
-		row=$(jq -r --arg s "${sid}" '[.[]|select(.session==$s)|.id][0]//empty' <<<"${body}")
-		[[ -n ${row} ]] && break
+		jq -e --arg a "${s1}" --arg b "${s2}" '([.[]|select(.session==$a or .session==$b)]|length)==2' \
+			<<<"${body}" >/dev/null 2>&1 && break
 		sleep 0.2
 	done
-	[[ -n ${row} ]] && curl -fsS -m 4 -H "${auth}" "${url}/agents" >/dev/null || return 1
-	body="${url}/acp/sessions/$(printf "%s" "${row}" | jq -sRr @uri)/watch"
-	curl -fsS -m 6 -H "${auth}" "${body}" | jq -e '.ok and (.entries|length)>=2' >/dev/null || return 1
-	verify_stage "${app}" "${home}" "${rev}" new '.page == "new"'
-	((ok == 1)) || return 1
-	stop "${app_pid}"
-	body=$(jq -nc --arg s "${row}" '{session:$s}') && app_pid=""
-	curl -fsS -m 4 -X PUT -H "${auth}" -H "${ct}" -d "${body}" "${url}/window/state" || return 1
-	body=$(jq -Rn --arg s "${row}" '".session=="+($s|@json)')
-	verify_stage "${app}" "${home}" "${rev}" session "${body}"
+	curl -fsS -m 4 -H "${auth}" "${url}/agents" >/dev/null &&
+		curl -fsS -m 6 -H "${auth}" "${url}/acp/sessions/${s1}/watch" |
+		jq -e '.ok and (.entries|length)>=2' >/dev/null && grep -Fxq "${s1}" "${home}/loaded" || return 1
+	"${lsr}/Support/lsregister" -f "${app}" >/dev/null 2>&1 || true
+	env -i HOME="${home}" CFFIXED_USER_HOME="${home}" TMPDIR="${home}" USER="${USER}" \
+		LOGNAME="${USER}" PATH=/usr/bin:/bin:/usr/sbin:/sbin "${app}/Contents/MacOS/Snappy" \
+		>>"${home}/app.log" 2>&1 &
+	app_pid=$!
+	check_stage "${home}" "${rev}" new
+	((ok == 1)) && ! grep -Fxq "${s2}" "${home}/loaded" || return 1
+	for ((try = 0; try < 30; try++)); do
+		((try % 10 == 0)) && { /usr/bin/open -a "${app}" "snappy://open?session=${s2}" || true; }
+		grep -Fxq "${s2}" "${home}/loaded" 2>/dev/null && break
+		sleep 0.5
+	done
+	grep -Fxq "${s2}" "${home}/loaded" && sleep 1 || return 1
+	check_stage "${home}" "${rev}" session
 	((ok == 1)) || return 1
 }
 smoke() {
-	local h status=0 && h=$(mktemp -d "${work}/home.XXXXXX")
-	set +e && smoke_steps "$1" "${h}"
+	local d status=0 && d=$(mktemp -d "${work}/home.XXXXXX")
+	set +e && smoke_steps "$1" "${d}"
 	status=$? && set -e
-	((status == 0)) || tail -n 30 "${h}/trace.log" "${h}/app.log" "${h}/snappyd.log" >&2 || true
+	((status == 0)) || tail -n 25 "${d}"/{loaded,trace.log,app.log,snappyd.log} >&2 2>/dev/null || true
 	stop "${app_pid}"
 	stop "${daemon_pid}"
 	app_pid="" daemon_pid="" && return "${status}"
