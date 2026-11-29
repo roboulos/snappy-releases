@@ -42,8 +42,8 @@ if AXIsProcessTrusted() { var q = [AXUIElementCreateApplication(pid_t(pid))], n 
       == .success, let arr = c as? [AXUIElement] { q += arr } }
   let sb = ids.contains("snappy.sidebar.toggle") || ids.contains("snappy.sidebar.new")
   let ok = sb && (ids.contains("hud-composer") || ids.contains("hud-composer-field"))
-  if !ids.isEmpty, !ok || (mode == "session" && ids.contains("snappy.destination.new")) { exit(1) }
-}; withExtendedLifetime(wn) { exit(0) }
+  if !ids.isEmpty, !ok || (mode=="session" && ids.contains("snappy.destination.new")) { exit(1) } }
+withExtendedLifetime(wn) { exit(0) }
 SWIFT
 ours="=anchor apple generic and certificate leaf[subject.OU] = \"${TEAM}\""
 signature() {
@@ -93,7 +93,7 @@ verify_stage() {
 			shown=1 && sleep 0.4
 		fi
 		if ((shown == 1)); then
-			rc=0 && { "${work}/ui-probe" "${app_pid}" "${mode}" || rc=$?; }
+			rc=0 && { "${work}/ui-probe" "${app_pid}" "${mode}" >>"$2/trace.log" 2>&1 || rc=$?; }
 			((rc == 3 || rc == 4)) && break
 			if ((rc == 0)); then
 				[[ ${mode} != session ]] || sleep 0.6
@@ -114,60 +114,60 @@ verify_stage() {
 smoke_steps() {
 	local app=$1 home=$2 rev cli auth="" row="" body="" ad="" url="http://127.0.0.1:${PORT}"
 	local sid="11111111-1111-1111-1111-111111111111" ct="Content-Type: application/json"
-	mkdir -p "${home}/.snappy-skills" "${home}/.claude/projects/smoke"
-	jq -nc --arg c "${home}" '{type:"user",cwd:$c,message:{content:"Smoke"}},
-		{type:"assistant",cwd:$c,message:{content:"Ready"}}' >"$2/.claude/projects/smoke/${sid}.jsonl"
+	local pf="$2/.claude/projects/smoke" && mkdir -p "$2/.snappy-skills" "${pf}"
+	jq -nc --arg c "$2" '{type:"user",cwd:$c,message:{content:"Smoke"}}' >"${pf}/${sid}.jsonl"
 	rev=$(plutil -extract SnappyPairedDaemonRevision raw -o - "${app}/Contents/Info.plist") || return 1
 	cli=$(env -i HOME="${home}" TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
 		"${app}/Contents/Helpers/snappy" --version) || return 1
 	[[ ${cli} == *"${rev}"* ]] || return 1
 	boot_daemon "${app}" "${home}" "${rev}"
 	((ok == 1)) || return 1
+	auth="Authorization: Bearer $(<"$2/.snappy-skills/token")"
+	body=$(curl -fsS -m 5 -H "${auth}" "${url}/agents/registry") || return 1
+	ad=$(jq -er '.agents[0]|(.adapter.id+"-"+.adapter.version)' <<<"${body}") || return 1
 	stop "${daemon_pid}"
-	boot_daemon "${app}" "${home}" "${rev}"
-	((ok == 1)) || return 1
-	auth="Authorization: Bearer $(<"${home}/.snappy-skills/token")"
-	body=$(curl -fsS -m 2 -H "${auth}" "${url}/agents/registry") || return 1
-	ad=$(jq -er '.agents[]|select(.id=="claude")|(.adapter.id+"-"+.adapter.version)' <<<"${body}") ||
-		return 1
 	ad="${home}/.snappy-skills/agents/${ad}" && mkdir -p "${ad}" && : >"${ad}/.verified"
 	cat >"${ad}/claude-agent-acp" <<'PERL'
 #!/usr/bin/perl
-use strict; use JSON::PP; $| = 1;
+use strict; use JSON::PP; $| = 1; my $sid = "11111111-1111-1111-1111-111111111111";
+sub rp { print encode_json({jsonrpc=>"2.0",id=>$_[0],result=>$_[1]}), "\n" }
 while (my $l = <STDIN>) { my $m = eval { decode_json($l) } || next;
-  my ($i, $fn, $s) = ($m->{id}, $m->{method} // "", $m->{params}{sessionId});
-  my $ok = {protocolVersion=>1,agentCapabilities=>{loadSession=>JSON::PP::true}};
-  if ($fn eq "initialize") { print encode_json({jsonrpc=>"2.0",id=>$i,result=>$ok}), "\n"; }
+  my ($i, $fn, $s) = ($m->{id}, $m->{method} // "", $m->{params}{sessionId} // $sid);
+  my $c = {loadSession=>JSON::PP::true,sessionCapabilities=>{list=>{}}};
+  if ($fn eq "initialize") { rp($i, {protocolVersion=>1,agentCapabilities=>$c}); }
+  elsif ($fn eq "session/list") {
+    rp($i, {sessions=>[{sessionId=>$sid,cwd=>$ENV{HOME},title=>"Smoke"}]}); }
   elsif ($fn eq "session/load") { if (open my $f,">>","$ENV{HOME}/acp.calls") { print {$f} "$s\n" }
     for my $p (["user_message_chunk","Smoke"],["agent_message_chunk","Ready"]) {
       my $q={sessionId=>$s,update=>{sessionUpdate=>$p->[0],content=>{type=>"text",text=>$p->[1]}}};
       print encode_json({jsonrpc=>"2.0",method=>"session/update",params=>$q}), "\n"; }
-    print encode_json({jsonrpc=>"2.0",id=>$i,result=>{}}), "\n"; }
-  elsif (defined $i) { print encode_json({jsonrpc=>"2.0",id=>$i,result=>{}}), "\n"; } }
+    rp($i, {}); } elsif (defined $i) { rp($i, {}); } }
 PERL
 	chmod +x "${ad}/claude-agent-acp"
-	for ((try = 0; try < 50; try++)); do
-		body=$(curl -fsS -m 2 -H "${auth}" "${url}/sessions/tree" 2>/dev/null || true)
+	boot_daemon "${app}" "${home}" "${rev}"
+	((ok == 1)) || return 1
+	auth="Authorization: Bearer $(<"$2/.snappy-skills/token")"
+	for ((try = 0; try < 30; try++)); do
+		body=$(curl -fsS -m 6 -H "${auth}" "${url}/sessions/tree" 2>/dev/null || true)
 		row=$(jq -r --arg s "${sid}" '[.[]|select(.session==$s)|.id][0]//empty' <<<"${body}")
 		[[ -n ${row} ]] && break
 		sleep 0.2
 	done
-	[[ -n ${row} ]] || return 1
-	curl -fsS -m 2 -H "${auth}" "${url}/agents" >/dev/null || return 1
+	[[ -n ${row} ]] && curl -fsS -m 4 -H "${auth}" "${url}/agents" >/dev/null || return 1
 	verify_stage "${app}" "${home}" "${rev}" new '.page == "new"'
 	((ok == 1)) || return 1
 	stop "${app_pid}"
 	app_pid="" && body=$(jq -nc --arg s "${row}" '{session:$s}')
-	curl -fsS -m 2 -X PUT -H "${auth}" -H "${ct}" -d "${body}" "${url}/window/state" || return 1
+	curl -fsS -m 4 -X PUT -H "${auth}" -H "${ct}" -d "${body}" "${url}/window/state" || return 1
 	body=$(jq -Rn --arg s "${row}" '".session=="+($s|@json)')
 	verify_stage "${app}" "${home}" "${rev}" session "${body}"
 	((ok == 1)) || return 1
 }
 smoke() {
-	local home status=0 && home=$(mktemp -d "${work}/home.XXXXXX")
-	set +e && smoke_steps "$1" "${home}"
+	local h status=0 && h=$(mktemp -d "${work}/home.XXXXXX")
+	set +e && smoke_steps "$1" "${h}"
 	status=$? && set -e
-	((status == 0)) || tail -n 30 "${home}/app.log" "${home}/snappyd.log" >&2 2>/dev/null || true
+	((status == 0)) || tail -n 30 "${h}/trace.log" "${h}/app.log" "${h}/snappyd.log" >&2 || true
 	stop "${app_pid}"
 	stop "${daemon_pid}"
 	app_pid="" daemon_pid="" && return "${status}"
@@ -180,8 +180,7 @@ unpack() {
 }
 pack() { ditto -c -k --sequesterRsrc --keepParent "$1" "$2"; }
 gates() {
-	local app && refused=""
-	app=$(unpack "$1")
+	local app && refused="" && app=$(unpack "$1")
 	for gate in signature smoke; do "${gate}" "${app}" || refused+=" ${gate}"; done
 	echo "${1##*/}:${refused:- none}"
 }
