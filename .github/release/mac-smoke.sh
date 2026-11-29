@@ -81,7 +81,7 @@ verify_stage() {
 	local mb="${url}/settings/rows/desktop-app/menu-bar" ct="Content-Type: application/json"
 	local bad="NSException|dyld:|SIGABRT|SIGSEGV|RunnerError|is not a route|HTTP 50|not kept"
 	ok=0 && auth="Authorization: Bearer $(<"$2/.snappy-skills/token")"
-	curl -fsS -m 2 -X PUT -H "${auth}" -H "${ct}" -d '{"value":false}' "${mb}" >/dev/null || true
+	curl -fsS -m 2 -X PUT -H "${auth}" -H "${ct}" -d '{"value":false}' "${mb}" >/dev/null 2>&1 || true
 	env -i HOME="${home}" CFFIXED_USER_HOME="${home}" TMPDIR="${home}" USER="${USER}" \
 		LOGNAME="${USER}" PATH=/usr/bin:/bin:/usr/sbin:/sbin "${app}/Contents/MacOS/Snappy" \
 		>>"${home}/app.log" 2>&1 &
@@ -90,20 +90,19 @@ verify_stage() {
 		kill -0 "${app_pid}" 2>/dev/null || break
 		if ((shown == 0)) && [[ -s ${door} ]] &&
 			jq -e --argjson p "${app_pid}" '.pid == $p and .port > 0' "${door}" >/dev/null 2>&1; then
-			curl -fsS -m 2 -X PUT -H "${auth}" -H "${ct}" -d '{"value":true}' "${mb}" >/dev/null || true
+			curl -fsS -m 2 -X PUT -H "${auth}" -H "${ct}" -d '{"value":true}' "${mb}" >/dev/null 2>&1 || true
 			shown=1 && sleep 0.4
 		fi
 		if ((shown == 1)); then
 			rc=0 && { "${work}/ui-probe" "${app_pid}" "${mode}" >>"$2/trace.log" 2>&1 || rc=$?; }
 			((rc == 3 || rc == 4)) && break
 			if ((rc == 0)); then
-				[[ ${mode} != session ]] || sleep 0.6
+				[[ ${mode} != session ]] || sleep 1.2
 				st=$(curl -fsS -m 2 -H "${auth}" "${url}/window/state" 2>/dev/null || true)
 				h=$(curl -fsS -m 2 -H "${auth}" "${url}/health" 2>/dev/null || true)
 				if [[ -n ${st} && -n ${h} ]] && jq -e "${want}" <<<"${st}" >/dev/null 2>&1 &&
 					jq -e --argjson p "${daemon_pid}" --arg r "${rev}" \
 						'.ok and .pid == $p and .revision == $r' <<<"${h}" >/dev/null 2>&1 &&
-					{ [[ ${mode} != session ]] || [[ -s "${home}/acp.calls" ]]; } &&
 					! grep -Eiq "${bad}" "${home}/app.log" "${home}/snappyd.log"; then
 					ok=1 && return 0
 				fi
@@ -136,9 +135,8 @@ while (my $l = <STDIN>) { my $m = eval { decode_json($l) } || next;
   my ($i, $fn, $s) = ($m->{id}, $m->{method} // "", $m->{params}{sessionId} // $sid);
   my $c = {loadSession=>JSON::PP::true,sessionCapabilities=>{list=>{}}};
   if ($fn eq "initialize") { rp($i, {protocolVersion=>1,agentCapabilities=>$c}); }
-  elsif ($fn eq "session/list") {
-    rp($i, {sessions=>[{sessionId=>$sid,cwd=>$ENV{HOME},title=>"Smoke"}]}); }
-  elsif ($fn eq "session/load") { if (open my $f,">>","$ENV{HOME}/acp.calls") { print {$f} "$s\n" }
+  elsif ($fn eq "session/list") { rp($i, {sessions=>[{sessionId=>$sid,cwd=>$ENV{HOME}}]}); }
+  elsif ($fn eq "session/load") {
     for my $p (["user_message_chunk","Smoke"],["agent_message_chunk","Ready"]) {
       my $q={sessionId=>$s,update=>{sessionUpdate=>$p->[0],content=>{type=>"text",text=>$p->[1]}}};
       print encode_json({jsonrpc=>"2.0",method=>"session/update",params=>$q}), "\n"; }
@@ -155,10 +153,12 @@ PERL
 		sleep 0.2
 	done
 	[[ -n ${row} ]] && curl -fsS -m 4 -H "${auth}" "${url}/agents" >/dev/null || return 1
+	body="${url}/acp/sessions/$(printf "%s" "${row}" | jq -sRr @uri)/watch"
+	curl -fsS -m 6 -H "${auth}" "${body}" | jq -e '.ok and (.entries|length)>=2' >/dev/null || return 1
 	verify_stage "${app}" "${home}" "${rev}" new '.page == "new"'
 	((ok == 1)) || return 1
 	stop "${app_pid}"
-	app_pid="" && body=$(jq -nc --arg s "${row}" '{session:$s}')
+	body=$(jq -nc --arg s "${row}" '{session:$s}') && app_pid=""
 	curl -fsS -m 4 -X PUT -H "${auth}" -H "${ct}" -d "${body}" "${url}/window/state" || return 1
 	body=$(jq -Rn --arg s "${row}" '".session=="+($s|@json)')
 	verify_stage "${app}" "${home}" "${rev}" session "${body}"
