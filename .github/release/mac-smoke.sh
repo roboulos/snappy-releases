@@ -40,10 +40,10 @@ if AXIsProcessTrusted() { var q = [AXUIElementCreateApplication(pid_t(pid))], n 
         if uBad.contains(where: { s.lowercased().contains($0) }) { exit(3) } } }
     var c: CFTypeRef?; if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &c)
       == .success, let arr = c as? [AXUIElement] { q += arr } }
-  let sb = ids.contains("snappy.sidebar.toggle") || ids.contains("snappy.sidebar.new")
-  let ok = sb && (ids.contains("hud-composer") || ids.contains("hud-composer-field"))
-  if !ids.isEmpty, !ok || (mode=="session" && ids.contains("snappy.destination.new")) { exit(1) } }
-withExtendedLifetime(wn) { exit(0) }
+  let ok = (ids.contains("snappy.sidebar.toggle") || ids.contains("snappy.sidebar.new"))
+    && (ids.contains("hud-composer") || ids.contains("hud-composer-field"))
+  if !ids.isEmpty, !ok || (mode=="session" && ids.contains("snappy.destination.new")) { exit(1) }
+}; withExtendedLifetime(wn) { exit(0) }
 SWIFT
 ours="=anchor apple generic and certificate leaf[subject.OU] = \"${TEAM}\""
 signature() {
@@ -59,7 +59,8 @@ signature() {
 }
 boot_daemon() {
 	local app=$1 home=$2 rev=$3 tok="$2/.snappy-skills/token" url="http://127.0.0.1:${PORT}" h=""
-	ok=0 && env -i HOME="${home}" TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+	ok=0
+	env -i HOME="${home}" TMPDIR="${home}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
 		"${app}/Contents/MacOS/snappyd" --listen "127.0.0.1:${PORT}" --token-file "${tok}" \
 		--address-file "${home}/.snappy-skills/daemon.addr" --profile desktop >"$2/snappyd.log" 2>&1 &
 	daemon_pid=$!
@@ -124,7 +125,7 @@ smoke_steps() {
 	((ok == 1)) || return 1
 	auth="Authorization: Bearer $(<"$2/.snappy-skills/token")"
 	body=$(curl -fsS -m 5 -H "${auth}" "${url}/agents/registry") || return 1
-	ad=$(jq -er '.agents[0]|(.adapter.id+"-"+.adapter.version)' <<<"${body}") || return 1
+	ad=$(jq -er '[.agents[].adapter|select(.checksum)|(.id+"-"+.version)][0]' <<<"${body}") || return 1
 	stop "${daemon_pid}"
 	ad="${home}/.snappy-skills/agents/${ad}" && mkdir -p "${ad}" && : >"${ad}/.verified"
 	cat >"${ad}/claude-agent-acp" <<'PERL'
