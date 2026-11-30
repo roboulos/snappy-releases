@@ -1,0 +1,16 @@
+<?xml version="1.0" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>Snappy</title>
+        <item>
+            <title>1.0.20</title>
+            <pubDate>Mon, 30 Nov 2026 03:46:52 -0500</pubDate>
+            <link>https://github.com/roboulos/snappy-releases</link>
+            <sparkle:version>1348</sparkle:version>
+            <sparkle:shortVersionString>1.0.20</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/roboulos/snappy-releases/releases/download/canary-v1.0.20-da47a8107017/Snappy-1.0.20.zip" length="159133369" type="application/octet-stream" sparkle:edSignature="f2Wx+96/9xJh6SN0YYNYOhfic4vshAe/JNPC1tMDxhlqXBer5BeijLlVC1jngxmIS4T5Q+w5Uds3S8RiJlA2AA=="/>
+        </item>
+    </channel>
+</rss>
