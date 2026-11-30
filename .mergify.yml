@@ -20,19 +20,16 @@ queue_rules:
           - -check-failure=release-gate
           - -check-pending=release-gate
       - -label=hold
-    merge_conditions:
-      - and: *required-checks
     merge_method: squash
     commit_message_format:
       title: pr-title
       body: pr-body
     update_method: merge
     checks_timeout: 45 m
-    batch_size:
-      min: 1
-      max: 5
-    batch_max_wait_time: 30 seconds
-    max_checks_retries: 1
+    # Mergify checks each pull request in place, after updating it, because GitHub requires branches to be up to date.
+    # Docs: https://docs.mergify.com/merge-queue/batches/
+    batch_size: 1
+    max_checks_retries: 0
 
 priority_rules:
   - name: fix-main
@@ -105,9 +102,8 @@ pull_request_rules:
         remove: [now, fix-main]
 
 merge_queue:
-  skip_intermediate_results: true
-  mode: parallel
-  max_parallel_checks: 6
+  mode: serial
+  max_parallel_checks: 1
   dequeued_label: dequeued
 
 scopes:
