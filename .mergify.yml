@@ -26,8 +26,9 @@ queue_rules:
       body: pr-body
     update_method: merge
     checks_timeout: 45 m
-    # Mergify checks each pull request in place, after updating it, because GitHub requires branches to be up to date.
-    # Docs: https://docs.mergify.com/merge-queue/batches/
+    # GitHub requires branches to be up to date, so Mergify updates and
+    # checks each pull request in place, one at a time.
+    # https://docs.mergify.com/merge-queue/batches/
     batch_size: 1
     max_checks_retries: 0
 
