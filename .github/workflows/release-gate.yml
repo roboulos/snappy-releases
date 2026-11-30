@@ -24,8 +24,7 @@ jobs:
     name: release-gate
     # Canaries never become the latest release, so they skip this check.
     if: >-
-      github.event_name != 'release'
-      || (github.event.release.prerelease
+      github.event_name != 'release' || (github.event.release.prerelease
       && !startsWith(github.event.release.tag_name, 'canary-'))
     runs-on: macos-26
     timeout-minutes: 30
