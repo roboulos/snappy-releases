@@ -4,13 +4,13 @@
         <title>Snappy</title>
         <item>
             <title>1.0.20</title>
-            <pubDate>Tue, 01 Dec 2026 13:55:33 -0500</pubDate>
+            <pubDate>Tue, 01 Dec 2026 14:20:25 -0500</pubDate>
             <link>https://github.com/roboulos/snappy-releases</link>
-            <sparkle:version>2012</sparkle:version>
+            <sparkle:version>2014</sparkle:version>
             <sparkle:shortVersionString>1.0.20</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/roboulos/snappy-releases/releases/download/canary-v1.0.20-fbd718671439/Snappy-1.0.20.zip" length="166667083" type="application/octet-stream" sparkle:edSignature="lyOgnulLi3b8f+sM6vIKy76D9yupH7wVLDPSWJoPklVjlOJ5UG7jM7NHDiGDJysJZYm1poqZNvFEQCh5QyZ0DA=="/>
+            <enclosure url="https://github.com/roboulos/snappy-releases/releases/download/canary-v1.0.20-63058b3de77f/Snappy-1.0.20.zip" length="166668182" type="application/octet-stream" sparkle:edSignature="V1NiKgZqIkH2CMn2wAA46FMxOpKfo132/Cx4ysTY/DSRbnd8E+DBn/fRl8gxaWsC8kX0+X3eAOGmXq4OCv/oDQ=="/>
         </item>
     </channel>
 </rss>
