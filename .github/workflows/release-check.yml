@@ -42,6 +42,7 @@ jobs:
           mkdir -p "${work}" && cd "${work}"
           tag=$(gh release view -R "${REPO}" --json tagName --jq .tagName)
           version="${tag#v}"
+          version="${version%%-build*}" # v1.0.27-build2174 names Snappy-1.0.27.zip
           printf 'TAG=%s\nVERSION=%s\n' "${tag}" "${version}" >> "${GITHUB_ENV}"
           gh release download "${tag}" -R "${REPO}" \
             -p "Snappy-${version}.zip" -p "Snappy-${version}.zip.sha256" -p appcast.xml
@@ -50,7 +51,8 @@ jobs:
           printf 'WANT=%s\n' "${want}" >> "${GITHUB_ENV}"
           digests=$(gh api "repos/${REPO}/releases/tags/${tag}" \
             --jq '.assets[] | "\(.name) \(.digest)"')
-          # Releases are immutable and carry only Snappy-<version>.zip (no Snappy.zip alias since 1.0.25).
+          # Releases are immutable and carry only Snappy-<version>.zip.
+          # They have had no Snappy.zip alias since 1.0.25.
           grep -Fxq "Snappy-${version}.zip ${want}" <<< "${digests}" \
             || { echo "Snappy-${version}.zip: not ${want}" >&2; exit 1; }
           gh release verify "${tag}" -R "${REPO}"
@@ -63,8 +65,9 @@ jobs:
           curl -fsSL --retry 3 "${FEED_URL}" | cmp - appcast.xml
       - name: Public download link ends at the latest Snappy-<version>.zip and its checksum
         run: |
-          # The public button (snappy.ai/download) must give a first-time visitor the archive of the latest
-          # release, byte for byte. On 3 Dec 2026 it pointed at a Snappy.zip that no release had (HTTP 404).
+          # The public button (snappy.ai/download) must give a first-time visitor the
+          # archive of the latest release, byte for byte. On 3 Dec 2026 it pointed at
+          # a Snappy.zip that no release had (HTTP 404).
           set -euo pipefail
           headers="${RUNNER_TEMP}/download-headers"
           body="${RUNNER_TEMP}/download-body.zip"
@@ -77,7 +80,8 @@ jobs:
           grep -Fxq "${tagged}" <<< "${hops}" \
             || { echo "${DOWNLOAD_URL} does not pass through ${tagged}" >&2; exit 1; }
           got="sha256:$(sha256sum "${body}" | cut -d' ' -f1)"
-          [[ ${got} == "${WANT}" ]] || { echo "downloaded ${got}, release says ${WANT}" >&2; exit 1; }
+          [[ ${got} == "${WANT}" ]] \
+            || { echo "downloaded ${got}, release says ${WANT}" >&2; exit 1; }
           echo "ok ${DOWNLOAD_URL} -> ${tagged} (${got})"
       - name: Appcast and app (Sparkle EdDSA signature, Info.plist, stapled ticket)
         working-directory: ${{ runner.temp }}/release
