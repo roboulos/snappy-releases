@@ -65,18 +65,19 @@ jobs:
           set -euo pipefail
           tag="${ASKED}"
           [[ -n ${tag} ]] || tag=$(gh release view -R "${REPO}" --json tagName --jq .tagName)
-          re='^v[0-9]+\.[0-9]+\.[0-9]+$'
-          [[ ${tag} =~ ${re} ]] || { echo "vMAJOR.MINOR.PATCH" >&2; exit 1; }
-          name="Snappy-${tag#v}.zip"
+          # Tags read vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-buildN (v1.0.27-build2174).
+          re='^v[0-9]+\.[0-9]+\.[0-9]+(-build[0-9]+)?$'
+          [[ ${tag} =~ ${re} ]] || { echo "vMAJOR.MINOR.PATCH[-buildN]" >&2; exit 1; }
+          version="${tag#v}"
+          name="Snappy-${version%%-build*}.zip"
           archive="${RUNNER_TEMP}/uploaded/${name}"
           gh release download "${tag}" -R "${REPO}" -p "${name}" -D "${RUNNER_TEMP}/uploaded"
           digests=$(gh api "repos/${REPO}/releases/tags/${tag}" --jq "${DIGESTS_QUERY}")
           re='^[-.A-Za-z0-9_]+=sha256:[a-f0-9]{64}( [-.A-Za-z0-9_]+=sha256:[a-f0-9]{64})*$'
           [[ ${digests} =~ ${re} ]] || { echo "Missing or invalid asset digest" >&2; exit 1; }
           sum=$(shasum -a 256 "${archive}" | cut -d' ' -f1)
-          for asset in "${name}" Snappy.zip; do
-            [[ " ${digests} " == *" ${asset}=sha256:${sum} "* ]] || { echo "${asset}" >&2; exit 1; }
-          done
+          # Immutable releases carry only Snappy-<version>.zip (no Snappy.zip alias since 1.0.25).
+          [[ " ${digests} " == *" ${name}=sha256:${sum} "* ]] || { echo "${name}" >&2; exit 1; }
           gh release verify "${tag}" -R "${REPO}"
           gh release verify-asset "${tag}" "${archive}" -R "${REPO}"
           slsa="repos/${REPO}/attestations/sha256:${sum}"
@@ -121,8 +122,10 @@ jobs:
         run: |
           set -euo pipefail
           tag="${TAG}"
-          [[ ${tag} =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid Mac gate tag" >&2; exit 1; }
+          re='^v[0-9]+\.[0-9]+\.[0-9]+(-build[0-9]+)?$'
+          [[ ${tag} =~ ${re} ]] || { echo "Invalid Mac gate tag" >&2; exit 1; }
           version="${tag#v}"
+          version="${version%%-build*}"
           work="${RUNNER_TEMP}/promote"
           mkdir -p "${work}" && cd "${work}"
           name="Snappy-${version}.zip"
@@ -176,7 +179,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n ${TAG} ]] || exit 0
-          url="https://github.com/${REPO}/releases/latest/download/Snappy.zip"
+          url="https://snappy.ai/download" # ends at the promoted Snappy-<version>.zip
           code=$(curl -sS -L --retry 3 -o /dev/null -w '%{http_code}' "${url}")
           [[ ${code} == 200 ]] || { echo "download: HTTP ${code}" >&2; exit 1; }
           gh workflow run release-check.yml -R "${REPO}" --ref main
