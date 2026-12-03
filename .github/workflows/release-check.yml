@@ -47,12 +47,12 @@ jobs:
             -p "Snappy-${version}.zip" -p "Snappy-${version}.zip.sha256" -p appcast.xml
           sha256sum -c "Snappy-${version}.zip.sha256"
           want="sha256:$(cut -d' ' -f1 "Snappy-${version}.zip.sha256")"
+          printf 'WANT=%s\n' "${want}" >> "${GITHUB_ENV}"
           digests=$(gh api "repos/${REPO}/releases/tags/${tag}" \
             --jq '.assets[] | "\(.name) \(.digest)"')
-          for name in "Snappy-${version}.zip" Snappy.zip; do
-            grep -Fxq "${name} ${want}" <<< "${digests}" \
-              || { echo "${name}: not ${want}" >&2; exit 1; }
-          done
+          # Releases are immutable and carry only Snappy-<version>.zip (no Snappy.zip alias since 1.0.25).
+          grep -Fxq "Snappy-${version}.zip ${want}" <<< "${digests}" \
+            || { echo "Snappy-${version}.zip: not ${want}" >&2; exit 1; }
           gh release verify "${tag}" -R "${REPO}"
           gh release verify-asset "${tag}" "Snappy-${version}.zip" -R "${REPO}"
           slsa="repos/${REPO}/attestations/${want}?predicate_type=https://slsa.dev/provenance/v1"
@@ -61,21 +61,24 @@ jobs:
               --signer-workflow "${REPO}/.github/workflows/release-gate.yml"
           fi
           curl -fsSL --retry 3 "${FEED_URL}" | cmp - appcast.xml
-      - name: Public download link ends at the latest Snappy.zip
+      - name: Public download link ends at the latest Snappy-<version>.zip and its checksum
         run: |
+          # The public button (snappy.ai/download) must give a first-time visitor the archive of the latest
+          # release, byte for byte. On 3 Dec 2026 it pointed at a Snappy.zip that no release had (HTTP 404).
           set -euo pipefail
           headers="${RUNNER_TEMP}/download-headers"
-          code=$(curl -sS -L --retry 3 -o /dev/null -D "${headers}" \
+          body="${RUNNER_TEMP}/download-body.zip"
+          code=$(curl -sS -L --retry 3 -o "${body}" -D "${headers}" \
             -w '%{http_code}' "${DOWNLOAD_URL}")
-          [[ ${code} == 200 ]] || { echo "${DOWNLOAD_URL} HTTP ${code}" >&2; exit 1; }
           hops=$(tr -d '\r' < "${headers}" | sed -n 's/^[Ll]ocation: //p')
           printf '%s\n' "${hops}"
-          latest="https://github.com/${REPO}/releases/latest/download/Snappy.zip"
-          tagged="https://github.com/${REPO}/releases/download/${TAG}/Snappy.zip"
-          for want in "${latest}" "${tagged}"; do
-            grep -Fxq "${want}" <<< "${hops}" \
-              || { echo "not through ${want}" >&2; exit 1; }
-          done
+          [[ ${code} == 200 ]] || { echo "${DOWNLOAD_URL} HTTP ${code}" >&2; exit 1; }
+          tagged="https://github.com/${REPO}/releases/download/${TAG}/Snappy-${VERSION}.zip"
+          grep -Fxq "${tagged}" <<< "${hops}" \
+            || { echo "${DOWNLOAD_URL} does not pass through ${tagged}" >&2; exit 1; }
+          got="sha256:$(sha256sum "${body}" | cut -d' ' -f1)"
+          [[ ${got} == "${WANT}" ]] || { echo "downloaded ${got}, release says ${WANT}" >&2; exit 1; }
+          echo "ok ${DOWNLOAD_URL} -> ${tagged} (${got})"
       - name: Appcast and app (Sparkle EdDSA signature, Info.plist, stapled ticket)
         working-directory: ${{ runner.temp }}/release
         run: |
