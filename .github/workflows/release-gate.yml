@@ -65,9 +65,9 @@ jobs:
           set -euo pipefail
           tag="${ASKED}"
           [[ -n ${tag} ]] || tag=$(gh release view -R "${REPO}" --json tagName --jq .tagName)
-          re='^v[0-9]+\.[0-9]+\.[0-9]+$'
-          [[ ${tag} =~ ${re} ]] || { echo "vMAJOR.MINOR.PATCH" >&2; exit 1; }
-          name="Snappy-${tag#v}.zip"
+          re='^v[0-9]+\.[0-9]+\.[0-9]+(-build[0-9]+)?$'
+          [[ ${tag} =~ ${re} ]] || { echo "vMAJOR.MINOR.PATCH[-buildN]" >&2; exit 1; }
+          version="${tag#v}" && name="Snappy-${version%%-build*}.zip"
           archive="${RUNNER_TEMP}/uploaded/${name}"
           gh release download "${tag}" -R "${REPO}" -p "${name}" -D "${RUNNER_TEMP}/uploaded"
           digests=$(gh api "repos/${REPO}/releases/tags/${tag}" --jq "${DIGESTS_QUERY}")
@@ -120,9 +120,9 @@ jobs:
           ED25519_VERIFY_PUB: ReJxRjP2wnAv9vOzLPn7RAldkN9osfdLUxc0msqdDXA=
         run: |
           set -euo pipefail
-          tag="${TAG}"
-          [[ ${tag} =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid Mac gate tag" >&2; exit 1; }
-          version="${tag#v}"
+          tag="${TAG}" && re='^v[0-9]+\.[0-9]+\.[0-9]+(-build[0-9]+)?$'
+          [[ ${tag} =~ ${re} ]] || { echo "Invalid Mac gate tag" >&2; exit 1; }
+          version="${tag#v}" && version="${version%%-build*}"
           work="${RUNNER_TEMP}/promote"
           mkdir -p "${work}" && cd "${work}"
           name="Snappy-${version}.zip"
