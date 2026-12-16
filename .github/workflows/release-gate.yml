@@ -1,6 +1,5 @@
 name: release-gate
-# Check a pre-release on Mac before it becomes latest.
-# Verify signature, notarization, and daemon launch.
+# Verify signature, notarization, and daemon launch on pre-releases and canaries.
 on:
   release: { types: [published] }
   workflow_dispatch:
@@ -22,10 +21,8 @@ env:
 jobs:
   release-gate:
     name: release-gate
-    # Canaries never become the latest release, so they skip this check.
-    if: >-
-      github.event_name != 'release' || (github.event.release.prerelease
-      && !startsWith(github.event.release.tag_name, 'canary-'))
+    # Run Mac signature, notarization, and daemon smoke on every pre-release and canary.
+    if: github.event_name != 'release' || github.event.release.prerelease
     runs-on: macos-26
     timeout-minutes: 30
     outputs:
@@ -65,16 +62,18 @@ jobs:
           set -euo pipefail
           tag="${ASKED}"
           [[ -n ${tag} ]] || tag=$(gh release view -R "${REPO}" --json tagName --jq .tagName)
-          re='^v[0-9]+\.[0-9]+\.[0-9]+(-build[0-9]+)?$'
-          [[ ${tag} =~ ${re} ]] || { echo "vMAJOR.MINOR.PATCH[-buildN]" >&2; exit 1; }
-          version="${tag#v}" && name="Snappy-${version%%-build*}.zip"
+          re='^(canary-)?v[0-9]+\.[0-9]+\.[0-9]+(-build[0-9]+|-[0-9a-f]{7,40})?$'
+          [[ ${tag} =~ ${re} ]] || { echo "Invalid tag: ${tag}" >&2; exit 1; }
+          base="${tag#canary-}" && version="${base#v}" && name="Snappy-${version%%-*}.zip"
           archive="${RUNNER_TEMP}/uploaded/${name}"
           gh release download "${tag}" -R "${REPO}" -p "${name}" -D "${RUNNER_TEMP}/uploaded"
           digests=$(gh api "repos/${REPO}/releases/tags/${tag}" --jq "${DIGESTS_QUERY}")
           re='^[-.A-Za-z0-9_]+=sha256:[a-f0-9]{64}( [-.A-Za-z0-9_]+=sha256:[a-f0-9]{64})*$'
           [[ ${digests} =~ ${re} ]] || { echo "Missing or invalid asset digest" >&2; exit 1; }
           sum=$(shasum -a 256 "${archive}" | cut -d' ' -f1)
-          for asset in "${name}" Snappy.zip; do
+          assets=("${name}")
+          [[ ${tag} == canary-* ]] || assets+=(Snappy.zip)
+          for asset in "${assets[@]}"; do
             [[ " ${digests} " == *" ${asset}=sha256:${sum} "* ]] || { echo "${asset}" >&2; exit 1; }
           done
           gh release verify "${tag}" -R "${REPO}"
@@ -94,9 +93,10 @@ jobs:
     name: promote
     needs: release-gate
     if: >-
-      (github.event_name == 'release' && github.event.release.prerelease)
+      !startsWith(needs.release-gate.outputs.tag, 'canary-')
+      && ((github.event_name == 'release' && github.event.release.prerelease)
       || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-      && inputs.promote && inputs.tag != '')
+      && inputs.promote && inputs.tag != ''))
     concurrency: { group: release-promote, cancel-in-progress: false }
     runs-on: ubuntu-24.04
     timeout-minutes: 10
