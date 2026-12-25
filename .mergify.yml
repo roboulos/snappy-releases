@@ -103,7 +103,6 @@ pull_request_rules:
         remove: [now, fix-main]
 
 merge_queue:
-  mode: serial
   max_parallel_checks: 1
   dequeued_label: dequeued
 
@@ -138,15 +137,16 @@ scopes:
           - "**/*.md"
           - .mergify.yml
           - SNAPPY-CONSTITUTION.toml
-  barrier_files:
-    include:
-      - .mergify.yml
-      - SNAPPY-CONSTITUTION.toml
-      - .github/workflows/**
-      - .github/release/**
-      - .githooks/**
-      - .pre-commit-config.yaml
-      - .shellcheckrc
+    barrier_files:
+      include:
+        - .mergify.yml
+        - SNAPPY-CONSTITUTION.toml
+        - .github/workflows/**
+        - .github/release/**
+        - .githooks/**
+        - .pre-commit-config.yaml
+        - .shellcheckrc
+        - '**/*'
 
 merge_protections_settings:
   reporting_method: check-runs
