@@ -11,7 +11,7 @@ repos:
     hooks:
       - id: actionlint
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    rev: 06a39750ec31860bb44f2acf67182c40016cd1e7 # v1.32.0
+    rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8 # v1.33.1
     hooks:
       - id: zizmor
         # snappy-swift's threshold (G-40), the same
@@ -24,7 +24,7 @@ repos:
           - --persona
           - pedantic
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: 745eface02aef23e168a8afb6b5737818efbea95 # v0.11.0.1 (ShellCheck 0.11.0)
+    rev: 8dc88d495a00d8777322d609d3bbeb32fe16bfda # v0.12.0.1 (ShellCheck 0.11.0)
     hooks:
       - id: shellcheck
         args: [--enable=all, -x]
